@@ -1,0 +1,15 @@
+{
+  "name": "causal-ssot",
+  "displayName": "Causal SSOT",
+  "version": "0.1.0",
+  "author": "BestQ-A",
+  "description": "Domain-agnostic Pearlian Structural Causal Model, reactive SQLite fact SSOT, automatic 5-category issue emitter, and human-guarded document protection for coupled multi-dimensional engineering.",
+  "logo": "assets/logo.svg",
+  "homepage": "https://github.com/BestQ-A/causal-ssot",
+  "repository": "https://github.com/BestQ-A/causal-ssot",
+  "suggestedPrompts": [
+    "检查当前项目的 Causal SSOT 状态、门禁余量与未解决高优问题",
+    "先用 causal_simulate 预演参数调整的级联影响，再决定是否提交",
+    "为当前多维耦合工程初始化一个 Causal SSOT 因果事实库并生成交互工作台"
+  ]
+}

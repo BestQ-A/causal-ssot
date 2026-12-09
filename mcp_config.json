@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "causal-ssot-mcp": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/scripts/run_py.mjs",
+        "-m",
+        "causal_ssot.mcp_server"
+      ],
+      "env": {
+        "PYTHONIOENCODING": "utf-8",
+        "PYTHONUTF8": "1"
+      }
+    }
+  }
+}

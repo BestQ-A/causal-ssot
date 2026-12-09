@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "causal-ssot"
+version = "0.1.0"
+description = "Domain-agnostic Pearlian Structural Causal Model, reactive SQLite fact SSOT, verdict compiler, and automatic 5-category issue emitter for AI coding harnesses (Antigravity / Codex / MCP)."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "BestQ-A" }]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/BestQ-A/causal-ssot"
+Repository = "https://github.com/BestQ-A/causal-ssot"
+
+[project.scripts]
+causal-ssot = "causal_ssot.cli:main"
+causal-ssot-mcp = "causal_ssot.mcp_server:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["causal_ssot*"]

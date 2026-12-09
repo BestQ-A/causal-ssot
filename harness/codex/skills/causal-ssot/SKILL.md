@@ -1,0 +1,63 @@
+---
+name: causal-ssot
+description: >-
+  Manages coupled multi-dimensional engineering trade-offs with Causal SSOT (Pearlian
+  Structural Causal Model, reactive SQLite fact store, and automatic issue emitter).
+  Use when a workspace contains `.causal-ssot.json` or when designing, tuning, or
+  reviewing a system with two or more mutually constrained dimensions such as accuracy,
+  latency, throughput, cost, schedule, safety, optics, capacity, or reliability.
+---
+
+# Causal SSOT Workflow
+
+Use `causal-ssot-mcp` (preferred when mounted) or the `causal-ssot` CLI whenever a repository defines `.causal-ssot.json` or when a change involves coupled trade-offs across two or more constrained dimensions.
+
+## Core Tools & CLI Mapping
+
+| Operation | MCP Tool | CLI Equivalent |
+| :--- | :--- | :--- |
+| Inspect baseline, gates & stale docs | `causal_status` | `causal-ssot status` |
+| Zero-disk-write cascade dry-run | `causal_simulate` | `causal-ssot simulate --set k=v` |
+| Atomic SQLite commit + doc sync | `causal_commit` | `causal-ssot commit --set k=v --reason "..."` |
+| Query active/open causal issues | `causal_issues` | `causal-ssot issues --status active` |
+| Acknowledge issue / clear stale slot | `causal_ack` | `causal-ssot ack <issue_id> --note "..."` |
+| Health audit / CI gate | — | `causal-ssot check --strict` |
+| Lossless schema evolution migration | — | `causal-ssot migrate [--dry-run] [--build-html]` |
+| Dual-viewport Playwright UI check | — | `causal-ssot verify-ui [--target URL/FILE]` |
+| Generate interactive HTML workbench | — | `causal-ssot build-html` / `causal-ssot serve --open` |
+
+## Mandatory Guardrails
+
+1. **Always simulate before committing**:
+   - Call `causal_simulate` (or `causal-ssot simulate`) before every `causal_commit`.
+   - Never persist a parameter or fact patch without inspecting `impactedNodes`, `collateralViolations`, `newlyOpenedIssues`, `verdictsDiff`, and `staleDocSlots`.
+
+2. **Escalate immediately on collateral violations**:
+   - If `collateralViolations` is non-empty (any gate flips `PASS -> FAIL`), **stop and do not commit**.
+   - Present to the user:
+     - The exact causal chain explaining how the proposed change breaks the gate (with before/after values and threshold);
+     - 1–3 actionable counterfactual repair options from `counterfactual_fixes` with concrete lever adjustments and expected post-fix outcomes.
+
+3. **Protect human-guarded document slots**:
+   - Never silently overwrite document sections linked to `human_guarded` slots reported in `staleDocSlots`.
+   - Show the user the exact `before -> after` verdict diff first; only after explicit human confirmation, update the document and call `causal_ack` (e.g., `stale_conclusion::slot.<id>`) to clear the stale flag.
+
+4. **Communicate in plain language**:
+   - Avoid exposing raw internal IDs, academic jargon, or unparsed JSON to the user.
+   - Structure updates plainly: **what changes -> what downstream metrics move -> whether any gate breaks -> recommended trade-off fix**.
+
+5. **Use built-in `migrate` & `verify-ui` instead of long ad-hoc inline Python scripts**:
+   - When a project's `ModelSpec` adds new nodes, gates, facts, or slots, run `causal-ssot migrate` (with `--dry-run` first if desired) to preserve committed facts, `ack_note`s, and `change_log` losslessly — **never** write ad-hoc 30-line inline SQLite delete-and-replay scripts.
+   - When verifying generated HTML workbenches or synced dashboards, run `causal-ssot verify-ui` (built-in `--no-proxy-server`, `1440x900` + `390x844` overflow/console/interaction/gate assertions) — **never** author repetitive 50–80 line inline Playwright heredocs in shell commands.
+   - Promote any one-off first-principles math check directly into `tests/` once validated.
+
+## Bootstrapping a New Project
+
+If a coupled engineering workspace does not yet have `.causal-ssot.json`, suggest initializing a starter model:
+
+```bash
+causal-ssot init --starter --build-html
+causal-ssot check --strict
+```
+
+Then replace the starter levers, equations, gates, and repair ranges in `causal_model.json` with the project's actual constraints.

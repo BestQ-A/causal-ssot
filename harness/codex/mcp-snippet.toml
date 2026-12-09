@@ -1,0 +1,10 @@
+# BEGIN causal-ssot-mcp
+[mcp_servers.causal-ssot-mcp]
+command = "python"
+args = ["-m", "causal_ssot.mcp_server"]
+
+[mcp_servers.causal-ssot-mcp.env]
+PYTHONPATH = 'D:\tools\causal-ssot'
+PYTHONIOENCODING = "utf-8"
+PYTHONUTF8 = "1"
+# END causal-ssot-mcp

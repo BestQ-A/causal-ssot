@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.causal_ssot/
+*.sqlite
+*.sqlite-journal
+*.sqlite-shm
+*.sqlite-wal
+repo_path.txt
+*.bak.causal-ssot
+.DS_Store
+Thumbs.db
