@@ -190,10 +190,8 @@ def install_harness(
     hook_script_dst = hook_script_dir / HOOK_SCRIPT_NAME
     hook_repo_hint_dst = hook_script_dir / HOOK_REPO_HINT_NAME
 
-    # 1. Antigravity plugin bundle (copied cleanly from repo root) + repo_path.txt
+    # 1. Antigravity plugin bundle (in-place upsert so Windows live reinstall never hits WinError 32 on active MCP cwd)
     if not dry_run:
-        if agy_dir.exists():
-            shutil.rmtree(agy_dir)
         agy_dir.mkdir(parents=True, exist_ok=True)
         for fname in AGY_PLUGIN_FILES:
             src_f = REPO_ROOT / fname
@@ -202,7 +200,7 @@ def install_harness(
         for dname in AGY_PLUGIN_DIRS:
             src_d = REPO_ROOT / dname
             if src_d.is_dir():
-                shutil.copytree(src_d, agy_dir / dname)
+                shutil.copytree(src_d, agy_dir / dname, dirs_exist_ok=True)
         (agy_dir / "repo_path.txt").write_text(f"{repo_root}\n", encoding="utf-8")
     actions.append(f"Installed AGY plugin -> {agy_dir} (repo_path.txt -> {repo_root})")
 
