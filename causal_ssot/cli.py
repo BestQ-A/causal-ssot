@@ -907,6 +907,81 @@ def _cmd_verify_ui(args: argparse.Namespace) -> int:
     return 0 if report["ok"] else 2
 
 
+def _cmd_explain(args: argparse.Namespace) -> int:
+    from causal_ssot.query import explain
+
+    _, prop = _load_cfg_and_prop(args)
+    res = explain(prop, args.query, factors=args.factors, max_levers=args.max_levers)
+    if args.json:
+        _print_json(res)
+        return 0 if res.get("ok") else 2
+    if not res.get("ok"):
+        print(f"[Causal SSOT] {res['message']}")
+        return 2
+    d = res.get("definition", {})
+    print(f"=== 因果档案: {d.get('title') or d.get('label') or res['id']} ({res['id']}) ===")
+    if res["kind"] == "node":
+        print(f"  类型: {d.get('role')} | 域: {d.get('domain')} | 当前: {res['current']['display']}")
+        if d.get("formula"):
+            print(f"  计算说明: {d['formula']}")
+        if res.get("gate"):
+            g = res["gate"]
+            print(f"  门禁: {g['name']} 要求 {g['requirement']} | {'通过' if g['passed'] else '违约'} | 裕量 {g['margin']}")
+        if res.get("parents"):
+            print("  直接输入: " + "；".join(f"{p['title']}={p['display']}" for p in res["parents"]))
+        lev = res.get("upstreamLevers")
+        if lev:
+            print(f"  上游可调参数 {lev['total']} 个，影响最大的前 {len(lev['top'])} 个:")
+            for r in lev["top"]:
+                flips = "".join(
+                    [f" | 新增违约: {'、'.join(r['newlyFailingGates'])}" if r["newlyFailingGates"] else ""]
+                    + [f" | 新增通过: {'、'.join(r['newlyPassingGates'])}" if r["newlyPassingGates"] else ""]
+                )
+                print(f"    - {r['title']}: {r['current']} → {r['altDisplay']}（本节点变化 {r['delta']}）{flips}")
+        if res.get("downstreamGates"):
+            print("  下游门禁: " + "；".join(f"{g['name']}({'通过' if g['passed'] else '违约'})" for g in res["downstreamGates"]))
+        src = res.get("source", {})
+        if src.get("kind") == "python" and src.get("file"):
+            print(f"  方程源码: {src['file']}:{src['startLine']}-{src['endLine']}")
+        elif src.get("kind") == "expr":
+            print(f"  方程表达式: {src['expr']}")
+    else:
+        cur = res.get("current", {})
+        print(f"  当前: {cur.get('display', '')}")
+    for fc in res.get("factorCheck", []):
+        print(f"  [因素核对] {fc['factor']}: {fc['message']}")
+    for iss in res.get("relatedIssues", []):
+        print(f"  [问题] [{str(iss['severity']).upper()}] {iss['title']}")
+    for hint in res.get("nextSteps", []):
+        print(f"  → {hint}")
+    if res.get("alternatives"):
+        print("  其他匹配: " + "；".join(f"{a['title']}({a['id']})" for a in res["alternatives"]))
+    return 0
+
+
+def _cmd_sweep(args: argparse.Namespace) -> int:
+    from causal_ssot.query import sweep
+
+    _, prop = _load_cfg_and_prop(args)
+    res = sweep(prop, args.lever, target=args.target, values=args.values, points=args.points)
+    if args.json:
+        _print_json(res)
+        return 0
+    print(f"=== 容差边界扫描: {res['lever']['title']} ({res['lever']['id']}) ===")
+    print(f"  {res['summary']}")
+    for b in res["boundaries"]:
+        print(f"  [边界] {b['message']}")
+    for pr in res["probes"]:
+        print(f"  [探测] {pr['display']}: {pr['verdict']}")
+        for nf in pr["newlyFailing"]:
+            print(f"     - {nf['gateName']} = {nf['value']}（要求 {nf['requirement']}）")
+            for c in nf["compensations"]:
+                print(f"       补偿方案: {c['label']} | 全门禁通过={c['allGatesPassed']}")
+            if nf.get("note"):
+                print(f"       （{nf['note']}）")
+    return 0
+
+
 def _cmd_serve(args: argparse.Namespace) -> int:
     cfg, prop = _load_cfg_and_prop(args)
     from causal_ssot.server import serve_workbench
@@ -1007,7 +1082,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_check.add_argument("--strict", action="store_true", help="存在未处理 critical 问题、过期人工槽位或快照失步时返回退出码 2")
     p_check.set_defaults(func=_cmd_check)
 
-    # 9. migrate
+    # 9. explain
+    p_exp = sub.add_parser("explain", parents=[common_parent], help="按问题获取某个节点/事实/规则的完整因果档案（替代通读模型源码）")
+    p_exp.add_argument("query", help="节点 ID、中文关键词、门禁名或事实标签")
+    p_exp.add_argument("--factor", dest="factors", action="append", default=[], help="核对该因素是否在本节点上游（建模缺口检测，可重复）")
+    p_exp.add_argument("--max-levers", type=int, default=8, help="最多展示的上游参数个数")
+    p_exp.set_defaults(func=_cmd_explain)
+
+    # 10. sweep
+    p_swp = sub.add_parser("sweep", parents=[common_parent], help="扫描一个输入参数的容差边界：哪个门禁先翻红、安全区间与补偿方案")
+    p_swp.add_argument("lever", help="输入参数 ID 或中文关键词")
+    p_swp.add_argument("--target", default=None, help="同时追踪的目标节点（可选）")
+    p_swp.add_argument("--value", dest="values", action="append", default=[], help="探测值（可重复，如供应商报的公差）")
+    p_swp.add_argument("--points", type=int, default=17, help="数值参数的扫描点数")
+    p_swp.set_defaults(func=_cmd_sweep)
+
+    # 11. migrate
     p_mig = sub.add_parser("migrate", parents=[common_parent], help="模型新增节点/门禁/事实后无损原地迁移现有 SQLite 事实库")
     p_mig.add_argument("--dry-run", action="store_true", help="仅预演迁移差异，不写入磁盘")
     p_mig.add_argument("--prune-removed", action="store_true", help="同时清理已从模型中移除的旧事实行")

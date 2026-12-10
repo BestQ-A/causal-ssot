@@ -1,4 +1,4 @@
-"""Pure-stdlib JSON-RPC 2.0 stdio MCP server for causal-ssot (5 lean tools)."""
+"""Pure-stdlib JSON-RPC 2.0 stdio MCP server for causal-ssot (7 lean tools)."""
 
 from __future__ import annotations
 
@@ -65,6 +65,8 @@ def tool_causal_status(
         "modelTitle": state["modelTitle"],
         "rev": state["rev"],
         "asOfDate": state["asOfDate"],
+        "readOnly": prop.read_only,
+        **({"readOnlyNote": prop.read_only_note} if prop.read_only and prop.read_only_note else {}),
         "summary": state["summary"],
         "gates": {gid: _compact_gate(g) for gid, g in state["gates"].items()},
         "verdicts": [
@@ -232,6 +234,41 @@ def tool_causal_ack(
     }
 
 
+def tool_causal_explain(
+    *,
+    query: str,
+    project_dir: str | None = None,
+    model: str | None = None,
+    factors: list[str] | None = None,
+    max_levers: int = 8,
+) -> dict[str, Any]:
+    from causal_ssot.query import explain
+
+    if not isinstance(query, str) or not query.strip():
+        raise ValueError("'query' must be a non-empty string")
+    _, prop = load_propagator(project_dir, model_override=model)
+    return explain(prop, query.strip(), factors=[str(f) for f in (factors or [])], max_levers=int(max_levers))
+
+
+def tool_causal_sweep(
+    *,
+    lever: str,
+    project_dir: str | None = None,
+    model: str | None = None,
+    target: str | None = None,
+    values: list[Any] | None = None,
+    points: int = 17,
+) -> dict[str, Any]:
+    from causal_ssot.query import sweep
+
+    if not isinstance(lever, str) or not lever.strip():
+        raise ValueError("'lever' must be a non-empty string")
+    _, prop = load_propagator(project_dir, model_override=model)
+    res = sweep(prop, lever.strip(), target=target, values=list(values or []), points=int(points))
+    res["rows"] = res["rows"][:15]
+    return res
+
+
 TOOL_SPECS: list[dict[str, Any]] = [
     {
         "name": "causal_status",
@@ -321,6 +358,37 @@ TOOL_SPECS: list[dict[str, Any]] = [
             "required": ["issue_id", "note"],
         },
     },
+    {
+        "name": "causal_explain",
+        "description": "Question-driven causal dossier for one node/fact/rule (id or Chinese keyword): definition, current value & gate margin, direct inputs, upstream levers ranked by local sensitivity, downstream gates, related rules/issues/doc slots, equation source file:line, and a modeling-gap check for user-mentioned factors. Call this INSTEAD of reading model source code.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Node id, keyword (e.g. '圆度'), gate name, or fact label."},
+                "factors": {"type": "array", "items": {"type": "string"}, "description": "Factors the user believes matter (e.g. ['ADC位深']); reports whether each is upstream, rule-only, or unmodeled."},
+                "project_dir": {"type": "string"},
+                "model": {"type": "string"},
+                "max_levers": {"type": "integer", "default": 8},
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "causal_sweep",
+        "description": "Tolerance boundary scan of one input lever: at which value each gate flips, the safe interval around the current value, and compensating patches for probe values (e.g. a supplier's tolerance). Answers 'will value V still pass / how far can we relax X'.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "lever": {"type": "string", "description": "Exogenous lever id or keyword."},
+                "values": {"type": "array", "items": {}, "description": "Probe values to check, e.g. [500]."},
+                "target": {"type": "string", "description": "Optional node to track along the scan."},
+                "points": {"type": "integer", "default": 17},
+                "project_dir": {"type": "string"},
+                "model": {"type": "string"},
+            },
+            "required": ["lever"],
+        },
+    },
 ]
 
 _TOOL_DISPATCH: dict[str, Callable[..., dict[str, Any]]] = {
@@ -329,6 +397,8 @@ _TOOL_DISPATCH: dict[str, Callable[..., dict[str, Any]]] = {
     "causal_commit": tool_causal_commit,
     "causal_issues": tool_causal_issues,
     "causal_ack": tool_causal_ack,
+    "causal_explain": tool_causal_explain,
+    "causal_sweep": tool_causal_sweep,
 }
 
 

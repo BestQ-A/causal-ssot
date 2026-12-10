@@ -390,6 +390,8 @@ class _CausalRequestHandler(BaseHTTPRequestHandler):
             self._send_error_json(HTTPStatus.NOT_FOUND, "not_found", msg)
         except (ValueError, json.JSONDecodeError) as exc:
             self._send_error_json(HTTPStatus.BAD_REQUEST, "invalid_request", str(exc))
+        except PermissionError as exc:
+            self._send_error_json(HTTPStatus.FORBIDDEN, "read_only_project", str(exc))
         except (OSError, sqlite3.Error) as exc:
             self._send_error_json(HTTPStatus.INTERNAL_SERVER_ERROR, "storage_error", f"Storage error: {exc}")
 

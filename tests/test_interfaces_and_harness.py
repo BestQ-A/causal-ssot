@@ -263,7 +263,10 @@ class TestCliHttpMcpHookAndInstaller(unittest.TestCase):
         self.assertEqual(set(responses.keys()), {1, 2, 3, 4, 5, 6, 7})
 
         tool_names = [t["name"] for t in responses[2]["result"]["tools"]]
-        self.assertEqual(tool_names, ["causal_status", "causal_simulate", "causal_commit", "causal_issues", "causal_ack"])
+        self.assertEqual(
+            tool_names,
+            ["causal_status", "causal_simulate", "causal_commit", "causal_issues", "causal_ack", "causal_explain", "causal_sweep"],
+        )
 
         sim_payload = json.loads(responses[4]["result"]["content"][0]["text"])
         self.assertIn("p95_latency_ms", sim_payload["collateralViolations"])

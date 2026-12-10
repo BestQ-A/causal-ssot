@@ -48,6 +48,19 @@ class ProjectConfig:
     docs_dirs: tuple[Path, ...]
     as_of_date: str | None = None
     manifest_path: Path | None = None
+    read_only: bool = False
+    read_only_note: str = ""
+
+
+def _parse_read_only(raw: Any) -> tuple[bool, str]:
+    """Accept `true`, a note string, or `{"enabled": true, "note": "..."}`."""
+    if isinstance(raw, bool):
+        return raw, ""
+    if isinstance(raw, str):
+        return bool(raw.strip()), raw.strip()
+    if isinstance(raw, dict):
+        return bool(raw.get("enabled", True)), str(raw.get("note", "")).strip()
+    return False, ""
 
 
 def discover_manifest(start_dir: Path | str | None = None) -> Path | None:
@@ -104,6 +117,7 @@ def load_project_config(
         raw_docs = data.get("docs_dirs") or ["docs"]
         docs_dirs = tuple(_resolve_path(root_dir, d, "docs") for d in raw_docs)
         as_of_date = as_of_override or data.get("as_of_date")
+        read_only, read_only_note = _parse_read_only(data.get("read_only"))
         return ProjectConfig(
             root_dir=root_dir,
             model_ref=model_ref,
@@ -113,6 +127,8 @@ def load_project_config(
             docs_dirs=docs_dirs,
             as_of_date=as_of_date,
             manifest_path=manifest_path,
+            read_only=read_only,
+            read_only_note=read_only_note,
         )
 
     if not model_override:
@@ -499,5 +515,7 @@ def load_propagator(
         exports_dir=cfg.exports_dir,
         docs_dirs=cfg.docs_dirs,
         workbench_path=cfg.html_output,
+        read_only=cfg.read_only,
+        read_only_note=cfg.read_only_note,
     )
     return cfg, prop

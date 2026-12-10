@@ -87,6 +87,9 @@ class StructuralCausalModel:
         if unknown:
             raise KeyError(f"Unknown node(s) in do() intervention: {sorted(unknown)}")
 
+        if self.spec.external_evaluator is not None:
+            return self._evaluate_external(interventions)
+
         values: dict[str, Any] = {}
         for nid in self.topo_order:
             if nid in interventions:
@@ -126,6 +129,48 @@ class StructuralCausalModel:
                 }
 
         return {
+            "interventions": interventions,
+            "values": values,
+            "gates": gates,
+            "all_gates_passed": all_pass,
+        }
+
+    def _evaluate_external(self, interventions: dict[str, Any]) -> dict[str, Any]:
+        """Delegate evaluation to a project's own engine and normalize gate records."""
+        raw = self.spec.external_evaluator(dict(interventions))  # type: ignore[misc]
+        values = dict(raw.get("values") or {})
+        missing = [nid for nid in self.topo_order if nid not in values]
+        if missing:
+            raise ValueError(f"external_evaluator omitted values for node(s): {missing[:8]}")
+        raw_gates = raw.get("gates") or {}
+        gates: dict[str, dict[str, Any]] = {}
+        all_pass = True
+        for nid in self.topo_order:
+            node = self.nodes[nid]
+            if node.gate is None:
+                continue
+            g = dict(raw_gates.get(nid) or {})
+            if "passed" not in g:
+                val = float(values[nid])
+                g.update({"value": val, "passed": node.gate.check(val), "margin": node.gate.compute_margin(val)})
+            domain = self.domains[node.domain_id]
+            g.setdefault("node_id", nid)
+            g.setdefault("symbol", node.symbol or nid)
+            g["gate_name"] = g.get("gate_name") or g.get("gate_name_zh") or node.gate.name
+            g.setdefault("rationale", g.get("rationale_zh") or node.gate.rationale)
+            g.setdefault("domain_id", node.domain_id)
+            g["domain_title"] = g.get("domain_title") or g.get("domain_zh") or domain.title
+            g.setdefault("unit", node.unit)
+            g.setdefault("comparator", node.gate.comparator)
+            g.setdefault("limit", node.gate.limit)
+            g["value"] = float(g.get("value", values[nid]))
+            g["passed"] = bool(g["passed"])
+            g["margin"] = float(g.get("margin", node.gate.compute_margin(g["value"])))
+            all_pass = all_pass and g["passed"]
+            gates[nid] = g
+        extra = {k: v for k, v in raw.items() if k not in ("values", "gates", "interventions", "all_gates_passed")}
+        return {
+            **extra,
             "interventions": interventions,
             "values": values,
             "gates": gates,
@@ -465,6 +510,8 @@ class StructuralCausalModel:
         # Stage 1: Evaluate explicit declared repair options first
         node = self.nodes[gate_id]
         explicit_opts: list[RepairOption] = list(node.suggested_fixes) + list(self.spec.gate_repairs.get(gate_id, ()))
+        if self.spec.gate_fix_suggester is not None:
+            explicit_opts.extend(self.spec.gate_fix_suggester(self, current_do, gate_id) or ())
         for opt in explicit_opts:
             _try_candidate(opt.label, opt.patch, opt.rationale)
 

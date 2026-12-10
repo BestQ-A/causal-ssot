@@ -115,8 +115,12 @@ class CausalPropagator:
         exports_dir: Path | str | None = None,
         docs_dirs: Sequence[Path | str] | None = None,
         workbench_path: Path | str | None = None,
+        read_only: bool = False,
+        read_only_note: str = "",
     ) -> None:
         self.spec = spec
+        self.read_only = bool(read_only)
+        self.read_only_note = read_only_note
         self.model = StructuralCausalModel(spec)
         self.root = Path(root_dir).resolve()
 
@@ -161,6 +165,13 @@ class CausalPropagator:
         self._fact_link_map: dict[str, tuple[str, ...]] = {
             f.fact_id: tuple(f.linked_nodes) for f in spec.facts
         }
+
+    def _ensure_writable(self, action: str) -> None:
+        if self.read_only:
+            note = f" {self.read_only_note}" if self.read_only_note else ""
+            raise PermissionError(
+                f"该项目以只读查询方式接入 causal-ssot（.causal-ssot.json 中 read_only=true），禁止执行「{action}」写入。{note}"
+            )
 
     def _connect(self) -> sqlite3.Connection:
         return connect_sqlite(self.db_path)
@@ -292,7 +303,7 @@ class CausalPropagator:
         domain_map = self.model.domains
 
         # 1. Hard gate violations (PASS -> FAIL collateral violations & active failing gates)
-        for gid, g_after in ctx.gates.items():
+        for gid, g_after in (ctx.gates.items() if self.spec.builtin_gate_issues else ()):
             g_before = before_eval["gates"][gid] if before_eval else None
             is_collateral = bool(g_before and g_before["passed"] and not g_after["passed"])
             node = self.model.nodes[gid]
@@ -396,6 +407,15 @@ class CausalPropagator:
             if emitted is not None:
                 issues.append(emitted)
 
+        # 3b/4b. Project-supplied custom detectors (e.g. wrapping an existing engine's issue logic)
+        existing_ids = {i["issue_id"] for i in issues}
+        for detector in self.spec.issue_detectors:
+            for raw_iss in detector(ctx) or ():
+                norm = self._normalize_external_issue(raw_iss, now)
+                if norm["issue_id"] not in existing_ids:
+                    existing_ids.add(norm["issue_id"])
+                    issues.append(norm)
+
         # 5. Stale human-guarded document conclusions
         for slot in stale_slots or []:
             issues.append(
@@ -431,6 +451,49 @@ class CausalPropagator:
 
         issues.sort(key=lambda x: (SEVERITY_RANK.get(x["severity"], 9), x["issue_type"], x["issue_id"]))
         return issues
+
+    def _normalize_external_issue(self, raw: Mapping[str, Any], now: str) -> dict[str, Any]:
+        """Normalize a custom-detector issue dict (accepting *_zh keys) into the canonical issue schema."""
+
+        def _dezh(d: Mapping[str, Any]) -> dict[str, Any]:
+            out = dict(d)
+            for k, v in d.items():
+                if k.endswith("_zh"):
+                    out.setdefault(k[:-3], v)
+            return out
+
+        iss = _dezh(raw)
+        if not iss.get("issue_id") or not iss.get("issue_type"):
+            raise ValueError(f"Custom issue detector returned an issue without issue_id/issue_type: {raw!r}")
+        if "domain_title" not in iss and "domain" in iss:
+            iss["domain_title"] = iss["domain"]
+        impacted_nodes = set(iss.get("impacted_nodes") or ())
+        for k in ("trigger_fact_id", "affected_node_id"):
+            if iss.get(k):
+                impacted_nodes.add(str(iss[k]))
+        fixes = [_dezh(f) for f in (iss.get("counterfactual_fixes") or []) if isinstance(f, Mapping)]
+        docs = [_dezh(d) for d in (iss.get("impacted_docs") or []) if isinstance(d, Mapping)]
+        return {
+            "issue_id": str(iss["issue_id"]),
+            "issue_type": str(iss["issue_type"]),
+            "severity": str(iss.get("severity") or "medium"),
+            "status": str(iss.get("status") or "open"),
+            "title": str(iss.get("title") or iss["issue_id"]),
+            "trigger_fact_id": iss.get("trigger_fact_id"),
+            "affected_node_id": iss.get("affected_node_id"),
+            "domain_title": str(iss.get("domain_title") or ""),
+            "causal_chain": str(iss.get("causal_chain") or ""),
+            "before_value": str(iss.get("before_value") if iss.get("before_value") is not None else ""),
+            "after_value": str(iss.get("after_value") if iss.get("after_value") is not None else ""),
+            "threshold_desc": str(iss.get("threshold_desc") or ""),
+            "margin_desc": str(iss.get("margin_desc") or ""),
+            "counterfactual_fixes": fixes,
+            "impacted_docs": docs or self._impacted_docs_for_nodes(impacted_nodes),
+            "first_detected_at": str(iss.get("first_detected_at") or now),
+            "updated_at": now,
+            "resolved_at": iss.get("resolved_at"),
+            "ack_note": str(iss.get("ack_note") or ""),
+        }
 
     def _eval_contradiction_rule(
         self,
@@ -708,6 +771,7 @@ class CausalPropagator:
         """Initialize or verify the 7-table SQLite fact store, run initial propagation, and export snapshots."""
         if self.db_path.is_file() and not force:
             return self.read_state()
+        self._ensure_writable("init")
 
         eff_date = as_of_date or self.spec.effective_as_of_date()
         now = now_iso()
@@ -977,7 +1041,7 @@ class CausalPropagator:
     def read_state(self, *, auto_init: bool = True) -> dict[str, Any]:
         """Read full state from `facts.sqlite` (auto-initializing if missing unless `auto_init=False`)."""
         if not self.db_path.is_file():
-            if auto_init:
+            if auto_init and not self.read_only:
                 return self.init_db()
             return self._build_in_memory_baseline_state()
 
@@ -1341,6 +1405,7 @@ class CausalPropagator:
         sync_html_bars: bool = True,
     ) -> dict[str, Any]:
         """Atomically persist fact updates to SQLite, recompute DAG, emit issues, and refresh docs/exports."""
+        self._ensure_writable("commit")
         if not self.db_path.is_file():
             self.init_db(as_of_date=as_of_date)
 
@@ -1481,6 +1546,7 @@ class CausalPropagator:
 
     def ack(self, issue_id: str, note: str, *, actor: str = "engineer") -> dict[str, Any]:
         """Acknowledge an active issue with an audit note; clears stale_flag when acking a stale_conclusion."""
+        self._ensure_writable("ack")
         self.read_state(auto_init=True)
         now = now_iso()
         with closing(self._connect()) as conn:
@@ -1549,6 +1615,8 @@ class CausalPropagator:
         `ack_note` audit entries, and `document_slots` review status while adding new
         levers/facts/nodes/gates/slots and recomputing causal snapshots & issues.
         """
+        if not dry_run:
+            self._ensure_writable("migrate")
         if not self.db_path.is_file():
             if dry_run:
                 base = self._build_in_memory_baseline_state(as_of_date=as_of_date)

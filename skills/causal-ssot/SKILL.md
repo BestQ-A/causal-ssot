@@ -11,7 +11,7 @@ description: >-
 
 当项目存在 `.causal-ssot.json`，或任务涉及**至少 2 个互相牵制的工程/业务维度**（例如：精度 vs 吞吐、延迟 vs 成本、安全余量 vs 进度、光学指标 vs 机械公差）时，使用 `causal-ssot-mcp`（或 `causal-ssot` CLI）管理单一事实源与级联推演。
 
-## 5 个核心 MCP 工具
+## 7 个核心 MCP 工具
 
 | 工具 | 作用 | 调用时机 |
 | :--- | :--- | :--- |
@@ -20,10 +20,12 @@ description: >-
 | `causal_commit` | 原子写入 SQLite，刷新 JSON 快照、自动编译 `@embed causal:` 文档与 HTML 状态条 | 仅在预演通过或用户明确批准后调用 |
 | `causal_issues` | 按严重度 / 类型 / 状态查询活跃问题及其因果链、余量、反事实修复项 | 排查高优隐患或生成排期清单 |
 | `causal_ack` | 为问题记录审计备注；若问题为 `stale_conclusion::*`，自动清除对应人工槽位的过期标记 | 仅在人工审阅并确认变更后调用 |
+| `causal_explain` | 按问题取因果档案：定义、当前值与裕量、直接输入、按影响排序的上游参数、下游门禁、关联规则/问题/文档、方程 `文件:行号`；`factors` 参数核对用户提到的因素是否真的在上游 | 用户问「X 怎么算 / 受什么影响 / 为什么是绿的」 |
+| `causal_sweep` | 扫描一个输入参数：哪个门禁在什么值翻红、安全区间、探测值的补偿方案 | 用户问「放宽到 V 还行吗 / 最多能放宽到多少」 |
 
 *(若当前环境未挂载 MCP，可直接用 CLI：`causal-ssot status` / `simulate --set k=v` / `commit --set k=v --reason "..."` / `issues` / `ack <id> --note "..."` / `migrate` / `verify-ui` / `check --strict` / `build-html`。)*
 
-## 5 条不可违反的硬规则
+## 6 条不可违反的硬规则
 
 1. **先预演，再提交（Simulate Before Commit）**
    - 严禁跳过 `causal_simulate` 直接调用 `causal_commit`。
@@ -47,6 +49,12 @@ description: >-
    - 模型新增节点、门禁或事实时，**直接执行 `causal-ssot migrate`（可先 `--dry-run`）无损原地迁移**，保留历史事实值、`rev`、`ack_note` 与 `change_log`——**严禁**在命令行里手写 30+ 行裸 SQLite 删库重放脚本。
    - 重建 HTML 工作台后做桌面/移动端浏览器验真时，**直接执行 `causal-ssot verify-ui`（内置 `--no-proxy-server`、双视口溢出/报错/交互检查与 `--expect-gate-fail/--expect-text` 断言）**——**严禁**反复在 `run_command` 中手写 50–80 行内联 Playwright 脚本。
    - 若确需一次性第一性原理公式核验，核对完立即沉淀进项目 `tests/` 断言，不要在多轮对话中重复粘贴长内联脚本。
+
+6. **先查询模型，最后才读代码（Query Before Reading Code）**
+   - 用户问「X 怎么算、受什么影响、为什么是绿/红、供应商报的 V 行不行」时，按顺序：`causal_explain`（定位节点与上下游）→ `causal_sweep`（边界与安全区间）→ `causal_simulate`（具体补丁预演）。
+   - 用户对结论有质疑时，把用户提到的因素传给 `causal_explain(factors=[...])`。返回 `not_found` / `not_upstream` / `rule_only` 时，先明确告诉用户「当前结论没有考虑这个因素」，不要替模型辩护。
+   - **禁止从头顺序通读模型源码**。只有确定要改模型（加节点/加边/改方程）时，才按 `causal_explain` 返回的 `source.file:startLine-endLine` 精确读取那几十行。
+   - 若项目是 `readOnly` 接入（`causal_status` 会显示），`causal_commit` / `causal_ack` 会被拒绝：写入请按 `readOnlyNote` 中的项目自有入口执行。
 
 ## 新项目 5 分钟冷启动
 

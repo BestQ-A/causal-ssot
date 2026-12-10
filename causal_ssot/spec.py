@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, Sequence
 
 from causal_ssot.safe_expr import compile_safe_expr
 
@@ -334,6 +334,16 @@ class ModelSpec:
     display_labels: dict[str, str] = field(default_factory=dict)
     context_loader: Callable[[Path], dict[str, Any]] | None = None
     source_path: str = ""
+    # --- Bring-your-own-engine hooks (wrap an existing project engine without re-implementing it) ---
+    # external_evaluator(do) -> {"values": {...}, "gates": {...}, ...}; when set, StructuralCausalModel
+    # delegates evaluation to it (node `equation`s then only serve graph queries & source locations).
+    external_evaluator: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None
+    # gate_fix_suggester(engine, current_do, gate_id) -> sequence of RepairOption (verified by the engine).
+    gate_fix_suggester: Callable[[Any, Mapping[str, Any], str], Sequence["RepairOption"]] | None = None
+    # issue_detectors(ctx) -> list of issue dicts (keys may use *_zh suffixes; normalized automatically).
+    issue_detectors: tuple[Callable[[EvalContext], Sequence[dict[str, Any]]], ...] = ()
+    # Set False when issue_detectors already emit gate_violation / margin_warning issues.
+    builtin_gate_issues: bool = True
 
     def effective_as_of_date(self) -> str:
         return self.default_as_of_date or date.today().isoformat()
@@ -370,7 +380,7 @@ class ModelSpec:
                 raise ValueError(f"Node {n.node_id!r} has invalid role {n.role!r}")
             if n.role == "exogenous" and n.parents:
                 raise ValueError(f"Exogenous node {n.node_id!r} cannot declare parents: {n.parents}")
-            if n.role != "exogenous" and n.equation is None and n.expr is None:
+            if n.role != "exogenous" and n.equation is None and n.expr is None and self.external_evaluator is None:
                 raise ValueError(f"Endogenous node {n.node_id!r} must provide equation or expr")
             if n.role == "gate" and n.gate is None:
                 raise ValueError(f"Gate node {n.node_id!r} must provide GateSpec")
