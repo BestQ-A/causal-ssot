@@ -37,10 +37,10 @@ def _build_5detector_spec() -> ModelSpec:
             DomainSpec("ops", "运维与成本域"),
         ),
         facts=(
-            FactSpec("ops.backup_enabled", "ops", "异地容灾开关", False, "bool", "开关", linked_nodes=("replicas",)),
-            FactSpec("ops.cert_deadline", "expiry", "压测认证到期日", "2026-12-13", "str", "日期", linked_nodes=("latency_ms",)),
-            FactSpec("ops.cert_renewed", "expiry", "是否完成压测认证续期", False, "bool", "开关", linked_nodes=("latency_ms",)),
-            FactSpec("ops.security_note", "sec", "独立安全审计备注", "v1", "str", "版本", linked_nodes=()),
+            FactSpec("ops.backup_enabled", "ops", "异地容灾开关", False, "bool", "开关", source_ref="运维配置台账", linked_nodes=("replicas",), source_kind="user_decision"),
+            FactSpec("ops.cert_deadline", "expiry", "压测认证到期日", "2026-12-13", "str", "日期", source_ref="安全认证证书", linked_nodes=("latency_ms",), source_kind="spec_doc"),
+            FactSpec("ops.cert_renewed", "expiry", "是否完成压测认证续期", False, "bool", "开关", source_ref="安全认证台账", linked_nodes=("latency_ms",), source_kind="user_decision"),
+            FactSpec("ops.security_note", "sec", "独立安全审计备注", "v1", "str", "版本", source_ref="审计记录 v1", linked_nodes=(), source_kind="spec_doc"),
         ),
         nodes=(
             NodeSpec("replicas", "同步副本数", "个", "exogenous", "perf", default_value=1, choices=(1, 2, 3)),
@@ -53,7 +53,7 @@ def _build_5detector_spec() -> ModelSpec:
                 "perf",
                 parents=("replicas", "workers"),
                 expr="round(40.0 + (replicas - 1) * 35.0 + 180.0 / workers, 2)",
-                gate=GateSpec("<=", 100.0, "延迟硬门禁", "延迟不超过 100 ms", MarginRule("relative", 0.15)),
+                gate=GateSpec("<=", 100.0, "延迟硬门禁", "延迟不超过 100 ms", MarginRule("relative", 0.15), source_kind="spec_doc", source_ref="SLA-2026 延迟规范"),
             ),
             NodeSpec(
                 "budget_k",
@@ -63,7 +63,7 @@ def _build_5detector_spec() -> ModelSpec:
                 "ops",
                 parents=("replicas", "workers"),
                 expr="round(30.0 + replicas * 15.0 + workers * 4.0, 2)",
-                gate=GateSpec("<=", 95.0, "成本硬门禁", "月成本不超过 95 千元", MarginRule("absolute", 10.0, "千元")),
+                gate=GateSpec("<=", 95.0, "成本硬门禁", "月成本不超过 95 千元", MarginRule("absolute", 10.0, "千元"), source_kind="user_decision", source_ref="财务预算审批单"),
             ),
         ),
         edges=(
@@ -323,7 +323,7 @@ class TestPropagatorAndCompilers(unittest.TestCase):
             domains=self.spec.domains,
             facts=(
                 *self.spec.facts,
-                FactSpec("ops.new_guard", "ops", "新增巡检项", False, "bool", "开关", linked_nodes=("new_gate",)),
+                FactSpec("ops.new_guard", "ops", "新增巡检项", False, "bool", "开关", source_ref="v2 运维巡检单", linked_nodes=("new_gate",), source_kind="user_decision"),
             ),
             nodes=(
                 *self.spec.nodes,
@@ -336,7 +336,7 @@ class TestPropagatorAndCompilers(unittest.TestCase):
                     "perf",
                     parents=("new_lever",),
                     expr="new_lever * 30.0",
-                    gate=GateSpec(">=", 50.0, "新增质量门禁", "要求 ≥ 50 分"),
+                    gate=GateSpec(">=", 50.0, "新增质量门禁", "要求 ≥ 50 分", source_kind="spec_doc", source_ref="v2 质量标准"),
                 ),
             ),
             edges=(

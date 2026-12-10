@@ -127,12 +127,14 @@ class StructuralCausalModel:
                     "passed": passed,
                     "margin": margin,
                 }
+                self._decorate_gate(nid, gates[nid])
 
         return {
             "interventions": interventions,
             "values": values,
             "gates": gates,
             "all_gates_passed": all_pass,
+            "all_floor_passed": all(g["floor_passed"] for g in gates.values()),
         }
 
     def _evaluate_external(self, interventions: dict[str, Any]) -> dict[str, Any]:
@@ -167,6 +169,7 @@ class StructuralCausalModel:
             g["passed"] = bool(g["passed"])
             g["margin"] = float(g.get("margin", node.gate.compute_margin(g["value"])))
             all_pass = all_pass and g["passed"]
+            self._decorate_gate(nid, g)
             gates[nid] = g
         extra = {k: v for k, v in raw.items() if k not in ("values", "gates", "interventions", "all_gates_passed")}
         return {
@@ -175,7 +178,52 @@ class StructuralCausalModel:
             "values": values,
             "gates": gates,
             "all_gates_passed": all_pass,
+            "all_floor_passed": all(g["floor_passed"] for g in gates.values()),
         }
+
+    def _decorate_gate(self, nid: str, g: dict[str, Any]) -> None:
+        """Attach dual-tier status, provenance, pending-confirmation flag and pure-function wording."""
+        from causal_ssot.gate_text import PENDING_CONFIRMATION_LABEL, SOURCE_KIND_LABELS, format_gate_status  # noqa: PLC0415
+
+        spec_gate = self.nodes[nid].gate
+        assert spec_gate is not None
+        val = float(g["value"])
+        g["target_limit"] = spec_gate.limit
+        g["floor_limit"] = spec_gate.floor_limit
+        g["challenge_only"] = spec_gate.challenge_only
+        external_tier = g.get("tier_status")
+        external_floor_passed = g.get("floor_passed")
+        if self.spec.external_evaluator is not None and external_tier in ("target_met", "floor_met", "nogo", "challenge_unmet"):
+            tier = (
+                "challenge_unmet"
+                if (spec_gate.challenge_only and not g["passed"] and external_tier == "floor_met")
+                else external_tier
+            )
+        elif self.spec.external_evaluator is not None and external_floor_passed is not None:
+            if g["passed"]:
+                tier = "target_met"
+            elif spec_gate.challenge_only:
+                tier = "challenge_unmet"
+            else:
+                tier = "floor_met" if bool(external_floor_passed) else "nogo"
+        elif g["passed"]:
+            tier = "target_met"
+        elif spec_gate.floor_limit is not None:
+            tier = "floor_met" if spec_gate.check_floor(val) else "nogo"
+        else:
+            tier = "challenge_unmet" if spec_gate.challenge_only else "nogo"
+        g["tier_status"] = tier
+        g["floor_passed"] = tier != "nogo"
+        g["source_kind"] = spec_gate.source_kind
+        g["source_ref"] = spec_gate.source_ref
+        g["source_label"] = SOURCE_KIND_LABELS.get(spec_gate.source_kind, spec_gate.source_kind)
+        if spec_gate.floor_limit is not None:
+            g["floor_source_kind"] = spec_gate.floor_source_kind
+            g["floor_source_ref"] = spec_gate.floor_source_ref
+        g["needs_confirmation"] = spec_gate.needs_confirmation
+        if spec_gate.needs_confirmation:
+            g["confirmation_label"] = PENDING_CONFIRMATION_LABEL
+        g["status_text"] = format_gate_status(g)
 
     def compute_descendants(self, start_nodes: Sequence[str]) -> list[str]:
         """Return all DAG nodes reachable from `start_nodes` (inclusive), in topological order."""
@@ -697,6 +745,11 @@ class StructuralCausalModel:
                             "limit": n.gate.limit,
                             "name": n.gate.name,
                             "rationale": n.gate.rationale,
+                            "floor_limit": n.gate.floor_limit,
+                            "challenge_only": n.gate.challenge_only,
+                            "source_kind": n.gate.source_kind,
+                            "source_ref": n.gate.source_ref,
+                            "needs_confirmation": n.gate.needs_confirmation,
                         }
                         if n.gate is not None
                         else None

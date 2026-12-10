@@ -34,7 +34,7 @@ def _spec(**overrides: Any) -> ModelSpec:
         default_as_of_date="2026-12-09",
         domains=(DomainSpec("perf", "性能域"), DomainSpec("cost", "成本域")),
         facts=(
-            FactSpec("ops.audit_ok", "ops", "安全审计签章", True, "bool", "开关", linked_nodes=("risk",)),
+            FactSpec("ops.audit_ok", "ops", "安全审计签章", True, "bool", "开关", source_ref="安全审计单", linked_nodes=("risk",), source_kind="spec_doc"),
         ),
         nodes=(
             NodeSpec("x", "主负载强度", "份", "exogenous", "perf", default_value=2.0),
@@ -51,7 +51,7 @@ def _spec(**overrides: Any) -> ModelSpec:
                 parents=("m1", "m2"),
                 expr="m1 + m2",
                 formula_desc="直接放大量 + 补偿抵消量",
-                gate=GateSpec("<=", 12.0, "终端风险门禁", "风险不得超过 12 分", MarginRule("relative", 0.1)),
+                gate=GateSpec("<=", 12.0, "终端风险门禁", "风险不得超过 12 分", MarginRule("relative", 0.1), source_kind="spec_doc", source_ref="风险控制规范"),
             ),
             NodeSpec(
                 "cost",
@@ -61,7 +61,7 @@ def _spec(**overrides: Any) -> ModelSpec:
                 "cost",
                 parents=("z",),
                 expr="50.0 + z * 20.0",
-                gate=GateSpec("<=", 80.0, "补偿成本门禁", "成本不得超过 80 元", MarginRule("none")),
+                gate=GateSpec("<=", 80.0, "补偿成本门禁", "成本不得超过 80 元", MarginRule("none"), source_kind="user_decision", source_ref="成本预算拍板"),
             ),
             NodeSpec(
                 "snr",
@@ -71,7 +71,7 @@ def _spec(**overrides: Any) -> ModelSpec:
                 "perf",
                 parents=("noise",),
                 expr="30.0 - noise * 5.0",
-                gate=GateSpec(">=", 10.0, "信噪比门禁", "信噪比不得低于 10 dB", MarginRule("none")),
+                gate=GateSpec(">=", 10.0, "信噪比门禁", "信噪比不得低于 10 dB", MarginRule("none"), source_kind="physics_identity", source_ref="信号解调信噪比下限"),
             ),
         ),
         edges=(

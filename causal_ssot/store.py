@@ -7,9 +7,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import tempfile
 from typing import Any, Mapping
+
+_SQL_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 SCHEMA_VERSION = "causal-ssot.v1"
 
@@ -33,7 +36,8 @@ CREATE TABLE IF NOT EXISTS facts (
     evidence_tier TEXT NOT NULL,
     bound_lever_id TEXT,
     updated_at TEXT NOT NULL,
-    rev INTEGER NOT NULL
+    rev INTEGER NOT NULL,
+    source_kind TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS causal_snapshot (
@@ -206,6 +210,37 @@ def connect_sqlite(db_path: Path) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
+
+
+def ensure_schema_columns(conn: sqlite3.Connection) -> None:
+    """Add columns introduced after a DB was created (idempotent, additive only)."""
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "facts" in tables:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(facts)")}
+        if "source_kind" not in cols:
+            conn.execute("ALTER TABLE facts ADD COLUMN source_kind TEXT NOT NULL DEFAULT ''")
+            conn.commit()
+
+
+def validate_sql_identifier(name: str) -> str:
+    """Validate a bare SQLite table/column identifier strictly (blocks SQL identifier injection)."""
+    if not isinstance(name, str) or not _SQL_IDENT_RE.fullmatch(name):
+        raise ValueError(f"Invalid SQL identifier: {name!r}")
+    return name
+
+
+def canonical_facts_sha256(conn: sqlite3.Connection, table: str = "facts") -> tuple[str, int]:
+    """Order-independent SHA-256 over (fact_id, value_json, bound_lever_id) rows of the facts table."""
+    safe_table = validate_sql_identifier(table)
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if safe_table not in tables:
+        raise ValueError(f"Facts table {safe_table!r} does not exist in SQLite DB")
+    rows = conn.execute(f'SELECT fact_id, value_json, bound_lever_id FROM "{safe_table}" ORDER BY fact_id ASC').fetchall()
+    canonical = sorted(
+        [str(r[0]), str(r[1]), None if r[2] is None else str(r[2])] for r in rows
+    )
+    raw = json.dumps(canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest(), len(canonical)
 
 
 def verify_foreign_keys(conn: sqlite3.Connection) -> None:

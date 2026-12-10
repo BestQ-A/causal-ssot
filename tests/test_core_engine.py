@@ -43,7 +43,15 @@ def _build_diamond_spec() -> ModelSpec:
                 "d1",
                 parents=("m1", "m2"),
                 expr="m1 + m2",
-                gate=GateSpec("<=", 12.0, "终端风险门禁", "终端总分不得超过 12 分", MarginRule("relative", 0.15)),
+                gate=GateSpec(
+                    "<=",
+                    12.0,
+                    "终端风险门禁",
+                    "终端总分不得超过 12 分",
+                    MarginRule("relative", 0.15),
+                    source_kind="spec_doc",
+                    source_ref="test_core_engine 风险规范",
+                ),
             ),
             NodeSpec(
                 "cost",
@@ -53,7 +61,15 @@ def _build_diamond_spec() -> ModelSpec:
                 "d2",
                 parents=("z",),
                 expr="50.0 + z * 20.0",
-                gate=GateSpec("<=", 80.0, "控制成本门禁", "成本不得超过 80 元", MarginRule("absolute", 10.0, "元")),
+                gate=GateSpec(
+                    "<=",
+                    80.0,
+                    "控制成本门禁",
+                    "成本不得超过 80 元",
+                    MarginRule("absolute", 10.0, "元"),
+                    source_kind="user_decision",
+                    source_ref="test_core_engine 成本预算拍板",
+                ),
             ),
         ),
         edges=(

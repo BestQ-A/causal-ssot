@@ -8,6 +8,8 @@ from pathlib import Path
 import re
 from typing import Any, Mapping, Sequence
 
+from causal_ssot.gate_text import format_gate_status
+
 _EMBED_RE = re.compile(
     r"(<!--\s*@embed\s+causal:([A-Za-z0-9_.:-]+)\s*-->)(.*?)(<!--\s*@endembed\s*-->)",
     flags=re.DOTALL,
@@ -52,11 +54,12 @@ def render_markdown_embed_block(
             f"> **硬门禁汇总（通过 {s.get('gatesPassed', 0)}/{s.get('gateCount', 0)} · 修订号 {state['rev']} · 基准日 {state['asOfDate']}）**"
         ]
         for gid, g in gates.items():
-            badge = "通过" if g.get("passed") else "违约"
+            wording = g.get("status_text") or format_gate_status(g)
             unit = g.get("unit", "")
             val_str = f"{g.get('value')} {unit}".strip()
+            pending = "（阈值来源待确认）" if g.get("needs_confirmation") else ""
             lines.append(
-                f"- [{badge}] **{g.get('gate_name', gid)}**：当前 `{val_str}`（要求 `{g.get('comparator')} {g.get('limit')}`，裕量 `{g.get('margin')}`）"
+                f"- [{wording['badge']}] **{g.get('gate_name', gid)}**{pending}：当前 `{val_str}`（要求 {wording['requirement']}）"
             )
         return "\n".join(lines)
 

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date
+import math
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from causal_ssot.safe_expr import compile_safe_expr
+from causal_ssot.gate_text import VALID_SOURCE_KINDS
 
 
 @dataclass(frozen=True)
@@ -60,26 +62,109 @@ class MarginRule:
 
 @dataclass(frozen=True)
 class GateSpec:
-    """Hard feasibility threshold on an endogenous or terminal node."""
+    """Feasibility threshold on an endogenous or terminal node, with mandatory provenance.
+
+    * `limit` is the target (challenge) threshold; `passed` / `all_gates_passed` keep meaning "target met".
+    * `floor_limit` (optional) is a looser minimum-acceptable threshold -> tiers target_met / floor_met / nogo.
+      A non-None floor MUST carry `floor_source_kind` + non-empty `floor_source_ref` (unsourced floors are rejected).
+    * `challenge_only=True` marks a pure challenge item with no floor -> tiers target_met / challenge_unmet.
+    * Neither -> ordinary hard gate (floor == target) -> tiers target_met / nogo.
+    * `source_kind` + `source_ref` are mandatory: thresholds must cite where they come from.
+    """
 
     comparator: str  # "<=", ">=", "==", "<", ">"
     limit: float
     name: str
     rationale: str
     margin_rule: MarginRule | None = None
+    source_kind: str = ""
+    source_ref: str = ""
+    floor_limit: float | None = None
+    floor_source_kind: str = ""
+    floor_source_ref: str = ""
+    challenge_only: bool = False
+
+    @staticmethod
+    def _check_against(comparator: str, limit: float, value: float) -> bool:
+        if comparator == "<=":
+            return value <= limit + 1e-12
+        if comparator == ">=":
+            return value >= limit - 1e-12
+        if comparator == "<":
+            return value < limit - 1e-12
+        if comparator == ">":
+            return value > limit + 1e-12
+        if comparator == "==":
+            return abs(value - limit) <= 1e-9
+        raise ValueError(f"Unsupported comparator: {comparator!r}")
 
     def check(self, value: float) -> bool:
-        if self.comparator == "<=":
-            return value <= self.limit + 1e-12
-        if self.comparator == ">=":
-            return value >= self.limit - 1e-12
-        if self.comparator == "<":
-            return value < self.limit - 1e-12
-        if self.comparator == ">":
-            return value > self.limit + 1e-12
-        if self.comparator == "==":
-            return abs(value - self.limit) <= 1e-9
-        raise ValueError(f"Unsupported comparator: {self.comparator!r}")
+        return self._check_against(self.comparator, self.limit, value)
+
+    def check_floor(self, value: float) -> bool:
+        if self.floor_limit is None:
+            return True if self.challenge_only else self.check(value)
+        return self._check_against(self.comparator, float(self.floor_limit), value)
+
+    def tier(self, value: float) -> str:
+        if self.check(value):
+            return "target_met"
+        if self.floor_limit is not None:
+            return "floor_met" if self.check_floor(value) else "nogo"
+        return "challenge_unmet" if self.challenge_only else "nogo"
+
+    @property
+    def needs_confirmation(self) -> bool:
+        return self.source_kind == "model_assumption" or self.floor_source_kind == "model_assumption"
+
+    def validate_provenance(self, gate_id: str) -> None:
+        """Fail-fast: refuse thresholds that do not cite a valid source (prevents invented limits)."""
+        from causal_ssot.gate_text import VALID_SOURCE_KINDS  # noqa: PLC0415
+
+        if self.comparator not in ("<=", ">=", "<", ">", "=="):
+            raise ValueError(f"Gate {gate_id!r} has unsupported comparator={self.comparator!r}")
+        if isinstance(self.limit, bool) or not isinstance(self.limit, (int, float)) or not math.isfinite(float(self.limit)):
+            raise ValueError(f"Gate {gate_id!r} limit must be a finite number, got {self.limit!r}")
+        if self.source_kind not in VALID_SOURCE_KINDS:
+            raise ValueError(
+                f"Gate {gate_id!r} has invalid source_kind={self.source_kind!r}; expected one of {VALID_SOURCE_KINDS} "
+                "（门禁阈值必须声明来源类型，禁止无来源阈值）"
+            )
+        if not str(self.source_ref).strip():
+            raise ValueError(f"Gate {gate_id!r} requires a non-empty source_ref（门禁阈值必须写明出处）")
+        if self.challenge_only:
+            if self.floor_limit is not None or self.floor_source_kind or self.floor_source_ref:
+                raise ValueError(
+                    f"Gate {gate_id!r} is challenge_only=True, so floor_limit / floor_source_kind / floor_source_ref must be empty"
+                )
+            return
+        if self.floor_limit is None:
+            if self.floor_source_kind or self.floor_source_ref:
+                raise ValueError(f"Gate {gate_id!r} declares floor provenance without a floor_limit")
+            return
+        if isinstance(self.floor_limit, bool) or not isinstance(self.floor_limit, (int, float)) or not math.isfinite(float(self.floor_limit)):
+            raise ValueError(f"Gate {gate_id!r} floor_limit must be a finite number or None, got {self.floor_limit!r}")
+        if not str(self.floor_source_ref).strip():
+            raise ValueError(
+                f"Gate {gate_id!r} defines floor_limit={self.floor_limit!r} without a non-empty floor_source_ref "
+                "（未注明出处的底线阈值一律拒绝构建）"
+            )
+        if self.floor_source_kind not in VALID_SOURCE_KINDS:
+            raise ValueError(
+                f"Gate {gate_id!r} has invalid floor_source_kind={self.floor_source_kind!r}; expected one of {VALID_SOURCE_KINDS}"
+            )
+        looser = (
+            float(self.floor_limit) >= float(self.limit)
+            if self.comparator in ("<=", "<")
+            else float(self.floor_limit) <= float(self.limit)
+            if self.comparator in (">=", ">")
+            else float(self.floor_limit) == float(self.limit)
+        )
+        if not looser:
+            raise ValueError(
+                f"Gate {gate_id!r} floor_limit={self.floor_limit} must be looser than (or equal to) target limit={self.limit} "
+                f"for comparator {self.comparator!r}"
+            )
 
     def compute_margin(self, value: float) -> float:
         if self.comparator in ("<=", "<"):
@@ -131,6 +216,8 @@ class NodeSpec:
     max_value: float | None = None
     step: float | None = None
     suggested_fixes: tuple[RepairOption, ...] = ()
+    source_kind: str = ""  # optional provenance of an exogenous lever's default value
+    source_ref: str = ""
 
     def resolve_equation(self) -> Callable[[Mapping[str, Any]], Any] | None:
         if self.role == "exogenous":
@@ -168,6 +255,7 @@ class FactSpec:
     bound_lever_id: str | None = None
     linked_nodes: tuple[str, ...] = ()
     choices: tuple[Any, ...] = ()
+    source_kind: str = ""  # mandatory: user_decision | spec_doc | vendor_quote | physics_identity | model_assumption
 
 
 @dataclass
@@ -384,6 +472,13 @@ class ModelSpec:
                 raise ValueError(f"Endogenous node {n.node_id!r} must provide equation or expr")
             if n.role == "gate" and n.gate is None:
                 raise ValueError(f"Gate node {n.node_id!r} must provide GateSpec")
+            if n.gate is not None:
+                n.gate.validate_provenance(n.node_id)
+            if n.source_kind:
+                if n.source_kind not in VALID_SOURCE_KINDS:
+                    raise ValueError(f"Node {n.node_id!r} has invalid source_kind={n.source_kind!r}; expected one of {VALID_SOURCE_KINDS}")
+                if n.source_kind != "model_assumption" and not str(n.source_ref).strip():
+                    raise ValueError(f"Node {n.node_id!r} sets source_kind={n.source_kind!r} without a non-empty source_ref")
             node_ids.add(n.node_id)
 
         for n in self.nodes:
@@ -413,6 +508,13 @@ class ModelSpec:
                 raise ValueError(f"Duplicate fact_id (collides with exogenous node or another fact): {f.fact_id!r}")
             if f.bound_lever_id is not None and f.bound_lever_id not in node_ids:
                 raise ValueError(f"Fact {f.fact_id!r} references unknown bound_lever_id {f.bound_lever_id!r}")
+            if f.source_kind not in VALID_SOURCE_KINDS:
+                raise ValueError(
+                    f"Fact {f.fact_id!r} has invalid source_kind={f.source_kind!r}; expected one of {VALID_SOURCE_KINDS} "
+                    "（事实必须声明来源类型）"
+                )
+            if not str(f.source_ref).strip():
+                raise ValueError(f"Fact {f.fact_id!r} requires a non-empty source_ref（事实必须写明出处）")
             fact_ids.add(f.fact_id)
 
         verdict_ids: set[str] = set()

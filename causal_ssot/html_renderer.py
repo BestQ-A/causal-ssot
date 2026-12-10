@@ -8,7 +8,10 @@ import os
 from pathlib import Path
 import tempfile
 from typing import Any, Mapping
+from urllib.parse import quote as url_quote
 
+from causal_ssot.build import current_build_info, write_build_info
+from causal_ssot.gate_text import PENDING_CONFIRMATION_LABEL, format_gate_status_all_tiers
 from causal_ssot.propagator import CausalPropagator
 from causal_ssot.store import coerce_value
 
@@ -110,12 +113,32 @@ def render_workbench_html(
     *,
     api_base: str = "/api/causal",
     state: Mapping[str, Any] | None = None,
+    build_info_script_src: str | None = None,
 ) -> str:
     """Render a zero-CDN, dual-mode (offline snapshot + live HTTP) causal workbench HTML string."""
     schema = prop.model.export_schema()
     live_state = dict(state) if state is not None else prop.read_state(auto_init=False)
     precomputed_fixes = _build_precomputed_fixes(prop, schema, live_state)
     fact_choices = _build_fact_choices(prop, schema)
+    rev_num = int(live_state.get("rev", 1))
+    gate_status_texts = {
+        str(gid): format_gate_status_all_tiers(g)
+        for gid, g in (live_state.get("gates") or {}).items()
+        if isinstance(g, Mapping)
+    }
+    build_info = current_build_info(prop, rev_num)
+    pending_confirmation = {
+        "gates": [
+            str(gid)
+            for gid, g in (live_state.get("gates") or {}).items()
+            if isinstance(g, Mapping) and g.get("needs_confirmation")
+        ],
+        "facts": [
+            str(fid)
+            for fid, f in (live_state.get("facts") or {}).items()
+            if isinstance(f, Mapping) and f.get("needs_confirmation")
+        ],
+    }
 
     bundle = {
         "apiBase": api_base.rstrip("/") or "/api/causal",
@@ -123,12 +146,20 @@ def render_workbench_html(
         "state": live_state,
         "factChoices": fact_choices,
         "precomputedFixes": precomputed_fixes,
+        "gateStatusTexts": gate_status_texts,
+        "buildInfo": build_info,
+        "pendingConfirmation": pending_confirmation,
+        "pendingConfirmationLabel": PENDING_CONFIRMATION_LABEL,
     }
 
     title_text = str(live_state.get("modelTitle") or schema.get("title") or prop.spec.model_id)
     desc_text = str(schema.get("description") or "")
-    rev_num = int(live_state.get("rev", 1))
     as_of_date = str(live_state.get("asOfDate") or prop.spec.effective_as_of_date())
+    build_info_script_tag = (
+        f'<script src="{html_escape(build_info_script_src, quote=True)}"></script>'
+        if build_info_script_src
+        else ""
+    )
 
     html = _HTML_TEMPLATE
     html = html.replace("__PAGE_TITLE__", html_escape(f"{title_text} — 因果单一事实源工作台"))
@@ -136,6 +167,7 @@ def render_workbench_html(
     html = html.replace("__HERO_DESC__", html_escape(desc_text) if desc_text else "因果结构模型驱动的事实库推演、门禁体检与文档一致性防漂移工作台")
     html = html.replace("__HERO_REV__", html_escape(f"版本 v{rev_num}"))
     html = html.replace("__HERO_ASOF__", html_escape(f"基准日期 {as_of_date}"))
+    html = html.replace("__BUILD_INFO_SCRIPT__", build_info_script_tag)
     html = html.replace("__BUNDLE_JSON__", _safe_json_for_script(bundle))
     return html
 
@@ -149,7 +181,18 @@ def build_workbench_html(
     """Atomically write the rendered interactive workbench HTML file to `output_path`."""
     target = Path(output_path).resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
-    html_text = render_workbench_html(prop, api_base=api_base)
+    build_info_src: str | None = None
+    bc = getattr(prop, "build_config", None)
+    if bc is not None:
+        if not bc.build_info_path.is_file() and not prop.read_only:
+            write_build_info(prop)
+        if bc.build_info_path.is_file():
+            try:
+                rel = os.path.relpath(str(bc.build_info_path), str(target.parent)).replace("\\", "/")
+                build_info_src = url_quote(rel, safe="/")
+            except ValueError:
+                build_info_src = None
+    html_text = render_workbench_html(prop, api_base=api_base, build_info_script_src=build_info_src)
 
     tmp_path: Path | None = None
     try:
@@ -421,9 +464,51 @@ button, input, select, textarea {
 }
 
 .kpi-tile.kpi-pass { border-left: 4px solid #34d399; }
+.kpi-tile.kpi-warn { border-left: 4px solid #fbbf24; background: rgba(245, 158, 11, 0.16); }
+.kpi-tile.kpi-info { border-left: 4px solid #60a5fa; background: rgba(59, 130, 246, 0.15); }
 .kpi-tile.kpi-fail { border-left: 4px solid #f87171; background: rgba(220, 38, 38, 0.16); }
 .kpi-tile.kpi-neutral { border-left: 4px solid #60a5fa; }
 .kpi-tile.kpi-changed { box-shadow: inset 0 0 0 1px rgba(165, 180, 252, 0.7); }
+
+/* Runtime stale-snapshot self-check banner */
+.stale-snapshot-banner[hidden] { display: none !important; }
+.stale-snapshot-banner {
+  background: #fef2f2;
+  border: 1.5px solid #f87171;
+  border-left: 5px solid #dc2626;
+  color: #7f1d1d;
+  border-radius: var(--radius-md);
+  padding: 12px 16px;
+  font-size: 0.88rem;
+  line-height: 1.5;
+  box-shadow: var(--shadow-sm);
+  overflow-wrap: anywhere;
+}
+.stale-snapshot-banner code {
+  font-family: var(--font-mono);
+  background: rgba(185, 28, 28, 0.1);
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 0.82rem;
+}
+
+.chip-pending {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  background: var(--medium-soft);
+  color: #b45309;
+  border: 1px solid var(--medium-border);
+  white-space: nowrap;
+}
+.kpi-tile .chip-pending {
+  background: rgba(251, 191, 36, 0.24);
+  color: #fef3c7;
+  border-color: rgba(252, 211, 77, 0.55);
+}
 
 .kpi-label {
   font-size: 0.78rem;
@@ -1517,6 +1602,7 @@ button, input, select, textarea {
 </head>
 <body>
 <div class="page-shell">
+  <div id="snapshot-stale-banner" class="stale-snapshot-banner" role="alert" hidden></div>
   <header class="hero">
     <div class="hero-top">
       <div class="hero-title-wrap">
@@ -1661,6 +1747,7 @@ button, input, select, textarea {
   </section>
 </div>
 
+__BUILD_INFO_SCRIPT__
 <script type="application/json" id="causal-ssot-bundle">__BUNDLE_JSON__</script>
 <script>
 (function () {
@@ -1671,6 +1758,50 @@ button, input, select, textarea {
   const API_BASE = BUNDLE.apiBase || "/api/causal";
   const FACT_CHOICES = BUNDLE.factChoices || {};
   const PRECOMPUTED_FIXES = BUNDLE.precomputedFixes || {};
+  const GATE_STATUS_TEXTS = BUNDLE.gateStatusTexts || {};
+  const EMBEDDED_BUILD_INFO = BUNDLE.buildInfo || {
+    factsRev: (BUNDLE.state || {}).rev != null ? (BUNDLE.state || {}).rev : null,
+    upstreamSha256: "",
+    enabled: false
+  };
+  const PENDING_LABEL = BUNDLE.pendingConfirmationLabel || "待确认";
+
+  function gateTier(gate) {
+    if (!gate) return "nogo";
+    if (gate.tier_status) return gate.tier_status;
+    if (gate.passed) return "target_met";
+    if (gate.challenge_only) return "challenge_unmet";
+    if (gate.floor_limit != null && gate.floor_passed) return "floor_met";
+    return "nogo";
+  }
+
+  function gateStatusObj(nid, gate) {
+    const tier = gateTier(gate);
+    const table = GATE_STATUS_TEXTS[nid];
+    if (table && table[tier]) return table[tier];
+    if (gate && gate.status_text && gate.status_text.tier === tier) return gate.status_text;
+    const tone = tier === "target_met" ? "pass" : (tier === "floor_met" ? "warn" : (tier === "challenge_unmet" ? "info" : "fail"));
+    const fallbackBadge = tier === "target_met"
+      ? "已达标"
+      : (tier === "floor_met" ? "守住底线，未达挑战目标" : (tier === "challenge_unmet" ? "未达挑战目标，未设底线" : "未达底线"));
+    const fallbackPrefix = tier === "target_met"
+      ? "【已达标】"
+      : (tier === "floor_met" ? "【守住底线·未达挑战目标】" : (tier === "challenge_unmet" ? "【挑战目标未达成】" : "【未达底线】"));
+    return {
+      tier: tier,
+      tone: tone,
+      badge: fallbackBadge,
+      title_prefix: fallbackPrefix,
+      requirement: gate ? ((gate.comparator || "") + " " + formatNumber(gate.limit) + (gate.unit ? " " + gate.unit : "")).trim() : ""
+    };
+  }
+
+  function toneBadgeClass(tone) {
+    if (tone === "pass") return "badge-pass";
+    if (tone === "warn") return "badge-medium";
+    if (tone === "info") return "badge-low";
+    return "badge-critical";
+  }
 
   const DOMAIN_PALETTE = [
     "#2563eb", "#0891b2", "#7c3aed", "#059669",
@@ -2073,6 +2204,21 @@ button, input, select, textarea {
       const passed = checkGate(node.gate.comparator, val, Number(node.gate.limit));
       allGatesPassed = allGatesPassed && passed;
       const margin = computeGateMargin(node.gate.comparator, val, Number(node.gate.limit));
+      const floorLim = node.gate.floor_limit != null ? Number(node.gate.floor_limit) : null;
+      const challengeOnly = Boolean(node.gate.challenge_only);
+      const floorPassed = floorLim != null ? checkGate(node.gate.comparator, val, floorLim) : (challengeOnly ? true : passed);
+      const tierStatus = passed ? "target_met" : (challengeOnly ? "challenge_unmet" : (floorLim != null && floorPassed ? "floor_met" : "nogo"));
+      const baseGate = baseGates[nid] || {};
+      const stObj = gateStatusObj(nid, {
+        tier_status: tierStatus,
+        passed: passed,
+        floor_limit: floorLim,
+        floor_passed: floorPassed,
+        challenge_only: challengeOnly,
+        comparator: node.gate.comparator,
+        limit: node.gate.limit,
+        unit: node.unit || ""
+      });
       afterGates[nid] = {
         node_id: nid,
         symbol: node.symbol || nid,
@@ -2083,9 +2229,20 @@ button, input, select, textarea {
         unit: node.unit || "",
         comparator: node.gate.comparator,
         limit: node.gate.limit,
+        target_limit: node.gate.limit,
+        floor_limit: floorLim,
+        challenge_only: challengeOnly,
         value: val,
         passed: passed,
-        margin: margin
+        floor_passed: floorPassed,
+        tier_status: tierStatus,
+        margin: margin,
+        source_kind: node.gate.source_kind || baseGate.source_kind || "",
+        source_ref: node.gate.source_ref || baseGate.source_ref || "",
+        source_label: baseGate.source_label || "",
+        needs_confirmation: Boolean(node.gate.needs_confirmation || baseGate.needs_confirmation),
+        confirmation_label: baseGate.confirmation_label || "",
+        status_text: stObj
       };
 
       const gb = baseGates[nid] || afterGates[nid];
@@ -2257,16 +2414,29 @@ button, input, select, textarea {
           '<div class="verdict-bar-sub">当前事实库处于可行闭环状态 · 活跃问题 ' + activeIssues.length + ' 项 · 待复核文档槽位 ' + staleCount + ' 处</div>' +
         '</div>';
     } else {
-      bar.className = "verdict-fail";
+      const nogoIds = gateIds.filter(function (g) { return gateTier(gates[g]) === "nogo"; });
       const failedNames = gateIds.filter(function (g) { return !gates[g].passed; }).map(function (g) { return gates[g].gate_name; });
-      bar.innerHTML =
-        '<div class="verdict-bar-main">' +
-          '<div class="verdict-bar-headline">⚠️ 硬门禁未闭环：' + passedCount + '/' + gateIds.length + ' 项达标（' + failedCount + ' 项超红线）</div>' +
-          '<div class="verdict-bar-sub">未达标门禁：' + escapeHtml(failedNames.slice(0, 4).join("、")) + (failedNames.length > 4 ? " 等" : "") + ' · 活跃问题 ' + activeIssues.length + ' 项 · 待复核文档 ' + staleCount + ' 处</div>' +
-        '</div>' +
-        '<div class="verdict-bar-actions">' +
-          '<a class="btn btn-sm btn-hero" href="#causal-issues-section">查看一键反事实化解</a>' +
-        '</div>';
+      if (nogoIds.length === 0) {
+        bar.className = "verdict-pass";
+        bar.innerHTML =
+          '<div class="verdict-bar-main">' +
+            '<div class="verdict-bar-headline">✅ 底线目标全部守住 · ' + passedCount + '/' + gateIds.length + ' 项达到挑战目标（' + failedCount + ' 项待冲刺）</div>' +
+            '<div class="verdict-bar-sub">未达挑战目标：' + escapeHtml(failedNames.slice(0, 4).join("、")) + (failedNames.length > 4 ? " 等" : "") + ' · 活跃问题 ' + activeIssues.length + ' 项 · 待复核文档 ' + staleCount + ' 处</div>' +
+          '</div>' +
+          '<div class="verdict-bar-actions">' +
+            '<a class="btn btn-sm btn-hero" href="#causal-issues-section">查看优化方案</a>' +
+          '</div>';
+      } else {
+        bar.className = "verdict-fail";
+        bar.innerHTML =
+          '<div class="verdict-bar-main">' +
+            '<div class="verdict-bar-headline">⚠️ 硬门禁未闭环：' + passedCount + '/' + gateIds.length + ' 项达标（' + nogoIds.length + ' 项未达底线）</div>' +
+            '<div class="verdict-bar-sub">未达标门禁：' + escapeHtml(failedNames.slice(0, 4).join("、")) + (failedNames.length > 4 ? " 等" : "") + ' · 活跃问题 ' + activeIssues.length + ' 项 · 待复核文档 ' + staleCount + ' 处</div>' +
+          '</div>' +
+          '<div class="verdict-bar-actions">' +
+            '<a class="btn btn-sm btn-hero" href="#causal-issues-section">查看一键反事实化解</a>' +
+          '</div>';
+      }
     }
 
     // KPI Strip
@@ -2287,16 +2457,19 @@ button, input, select, textarea {
       const baseVal = baseVals[nid];
       const gate = gates[nid];
       const changed = overlayState && val !== baseVal;
-      const cls = gate ? (gate.passed ? "kpi-pass" : "kpi-fail") : "kpi-neutral";
-      const statusText = gate
-        ? (gate.passed ? "已达标 · 门限 " + gate.comparator + " " + formatNumber(gate.limit) : "未达标 · 门限 " + gate.comparator + " " + formatNumber(gate.limit))
-        : (node.domain_title || "");
+      const stObj = gate ? gateStatusObj(nid, gate) : null;
+      const cls = stObj ? ("kpi-" + stObj.tone) : "kpi-neutral";
+      const statusText = stObj ? stObj.badge : (node.domain_title || "");
+      const pendingChip = gate && gate.needs_confirmation
+        ? '<span class="chip-pending" title="门禁阈值来源标注为模型假设，请向负责人核实">' + escapeHtml(gate.confirmation_label || PENDING_LABEL) + '</span>'
+        : "";
       return (
         '<div class="kpi-tile ' + cls + (changed ? " kpi-changed" : "") + '" data-focus-node="' + escapeHtml(nid) + '" title="点击定位到因果图节点">' +
           '<div class="kpi-label">' + escapeHtml(node.title) + '</div>' +
           '<div class="kpi-value">' + escapeHtml(formatDisplay(val, node.unit)) + '</div>' +
           '<div class="kpi-meta">' +
             '<span>' + escapeHtml(statusText) + '</span>' +
+            pendingChip +
             (changed ? '<span class="kpi-diff">原 ' + escapeHtml(formatDisplay(baseVal, node.unit)) + '</span>' : '') +
           '</div>' +
         '</div>'
@@ -2610,7 +2783,10 @@ button, input, select, textarea {
               '<div class="fact-field' + (isMod ? " fact-modified" : "") + '" data-field-id="' + escapeHtml(fid) + '">' +
                 '<div class="fact-label-row">' +
                   '<label class="fact-label">' + escapeHtml(fm.label || fid) + '</label>' +
-                  (fm.unit ? '<span class="fact-unit">' + escapeHtml(fm.unit) + '</span>' : '') +
+                  '<span style="display:inline-flex;gap:4px;align-items:center;">' +
+                    (fm.needs_confirmation ? '<span class="chip-pending" title="该事实来源为模型假设，请核实">' + escapeHtml(PENDING_LABEL) + '</span>' : '') +
+                    (fm.unit ? '<span class="fact-unit">' + escapeHtml(fm.unit) + '</span>' : '') +
+                  '</span>' +
                 '</div>' +
                 controlHtml +
                 '<div class="fact-baseline-hint">当前库值：' + escapeHtml(formatDisplay(fm.value, fm.unit)) + (isMod ? " · 已暂存修改" : "") + '</div>' +
@@ -2699,14 +2875,16 @@ button, input, select, textarea {
     const colItems = collateral.map(function (gid) {
       const g = afterGates[gid];
       const name = g ? g.gate_name : (NODE_MAP[gid] ? NODE_MAP[gid].title : gid);
-      const valStr = g ? formatDisplay(g.value, g.unit) + "（门限 " + g.comparator + " " + formatNumber(g.limit) + "）" : "";
+      const st = g ? gateStatusObj(gid, g) : null;
+      const valStr = g ? formatDisplay(g.value, g.unit) + "（" + st.badge + "）" : "";
       return "<li><strong>" + escapeHtml(name) + "</strong>：" + escapeHtml(valStr) + "</li>";
     }).join("");
 
     const closedItems = newlyClosed.map(function (gid) {
       const g = afterGates[gid];
       const name = g ? g.gate_name : (NODE_MAP[gid] ? NODE_MAP[gid].title : gid);
-      const valStr = g ? formatDisplay(g.value, g.unit) + "（门限 " + g.comparator + " " + formatNumber(g.limit) + "）" : "";
+      const st = g ? gateStatusObj(gid, g) : null;
+      const valStr = g ? formatDisplay(g.value, g.unit) + "（" + st.badge + "）" : "";
       return "<li><strong>" + escapeHtml(name) + "</strong>：" + escapeHtml(valStr) + "</li>";
     }).join("");
 
@@ -2982,13 +3160,22 @@ button, input, select, textarea {
       const isChanged = overlayState && changedNodes.has(nid) && val !== baseVal;
       const isSelected = nid === selectedNodeId;
 
+      const stObj = gate ? gateStatusObj(nid, gate) : null;
       let fill = "#ffffff";
       let stroke = "#cbd5e1";
       let strokeW = 1.3;
-      if (gate) {
-        if (gate.passed) {
+      if (stObj) {
+        if (stObj.tone === "pass") {
           fill = "#ecfdf5";
           stroke = "#059669";
+          strokeW = 1.8;
+        } else if (stObj.tone === "warn") {
+          fill = "#fffbeb";
+          stroke = "#d97706";
+          strokeW = 1.9;
+        } else if (stObj.tone === "info") {
+          fill = "#eff6ff";
+          stroke = "#2563eb";
           strokeW = 1.8;
         } else {
           fill = "#fef2f2";
@@ -3008,19 +3195,22 @@ button, input, select, textarea {
       const valText = formatDisplay(val, node.unit);
       const titleShort = truncateVisual(node.title, 20);
       const valShort = truncateVisual(isChanged ? (formatDisplay(baseVal, "") + " → " + valText) : valText, 24);
-      const subText = gate
-        ? (gate.passed ? "硬门禁 · 已达标" : "硬门禁 · 未达标")
+      const subText = stObj
+        ? stObj.badge
         : (ROLE_LABEL[node.role] || node.role) + " · " + (dom.title || "");
       const subShort = truncateVisual(subText, 26);
+      const subFill = stObj
+        ? (stObj.tone === "pass" ? "#047857" : (stObj.tone === "warn" ? "#b45309" : (stObj.tone === "info" ? "#1d4ed8" : "#dc2626")))
+        : "#64748b";
 
       return (
         '<g class="dag-node" data-node-id="' + escapeHtml(nid) + '" tabindex="0" role="button" aria-label="' + escapeHtml(node.title + " " + valText) + '" transform="translate(' + pos.x + ',' + pos.y + ')">' +
-          '<title>' + escapeHtml(node.title + "\n当前值：" + valText + (node.formula_desc ? "\n机制：" + node.formula_desc : "")) + '</title>' +
+          '<title>' + escapeHtml(node.title + "\n当前值：" + valText + (stObj ? "\n状态：" + stObj.badge : "") + (node.formula_desc ? "\n机制：" + node.formula_desc : "")) + '</title>' +
           '<rect class="node-card-bg" x="0" y="0" width="' + CARD_W + '" height="' + CARD_H + '" rx="10" ry="10" fill="' + fill + '" stroke="' + stroke + '" stroke-width="' + strokeW + '"></rect>' +
           '<rect x="0" y="0" width="5" height="' + CARD_H + '" rx="2" fill="' + escapeHtml(dom.color) + '"></rect>' +
           '<text x="13" y="22" font-size="12" font-weight="700" fill="#0f172a">' + escapeHtml(titleShort) + '</text>' +
-          '<text x="13" y="43" font-size="12.5" font-weight="700" fill="' + (isChanged ? "#4338ca" : (gate && !gate.passed ? "#b91c1c" : "#1e293b")) + '">' + escapeHtml(valShort) + '</text>' +
-          '<text x="13" y="61" font-size="10.5" font-weight="600" fill="' + (gate ? (gate.passed ? "#047857" : "#dc2626") : "#64748b") + '">' + escapeHtml(subShort) + '</text>' +
+          '<text x="13" y="43" font-size="12.5" font-weight="700" fill="' + (isChanged ? "#4338ca" : (stObj && stObj.tone === "fail" ? "#b91c1c" : "#1e293b")) + '">' + escapeHtml(valShort) + '</text>' +
+          '<text x="13" y="61" font-size="10.5" font-weight="600" fill="' + subFill + '">' + escapeHtml(subShort) + '</text>' +
         '</g>'
       );
     }).join("");
@@ -3102,14 +3292,17 @@ button, input, select, textarea {
       }
     }
 
+    const gateStObj = gate ? gateStatusObj(selectedNodeId, gate) : null;
     const gateHtml = gate
       ? '<div class="inspector-block">' +
           '<div class="inspector-label">硬门禁校验</div>' +
           '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:5px;">' +
-            '<span class="badge ' + (gate.passed ? "badge-pass" : "badge-critical") + '">' + (gate.passed ? "已达标" : "未达标") + '</span>' +
+            '<span class="badge ' + toneBadgeClass(gateStObj.tone) + '">' + escapeHtml(gateStObj.badge) + '</span>' +
+            (gate.needs_confirmation ? '<span class="chip-pending">' + escapeHtml(gate.confirmation_label || PENDING_LABEL) + '</span>' : '') +
             '<span style="font-size:0.83rem;font-weight:700;">' + escapeHtml(gate.gate_name) + '</span>' +
           '</div>' +
-          '<div style="font-size:0.82rem;color:var(--ink-secondary);">门限要求：' + escapeHtml(gate.comparator + " " + formatNumber(gate.limit) + " " + (node.unit || "")) + ' · 当前裕量：<strong>' + escapeHtml(formatNumber(gate.margin) + " " + (node.unit || "")) + '</strong></div>' +
+          '<div style="font-size:0.82rem;color:var(--ink-secondary);">门限要求：' + escapeHtml(gateStObj.requirement) + ' · 当前裕量：<strong>' + escapeHtml(formatNumber(gate.margin) + " " + (node.unit || "")) + '</strong></div>' +
+          (gate.source_ref ? '<div style="font-size:0.78rem;color:var(--ink-muted);margin-top:4px;overflow-wrap:anywhere;">阈值来源：' + escapeHtml((gate.source_label || gate.source_kind || "") + (gate.source_label || gate.source_kind ? " · " : "") + gate.source_ref) + '</div>' : '') +
           (node.gate && node.gate.rationale ? '<div style="font-size:0.79rem;color:var(--ink-muted);margin-top:4px;overflow-wrap:anywhere;">依据：' + escapeHtml(node.gate.rationale) + '</div>' : '') +
         '</div>'
       : "";
@@ -3575,17 +3768,57 @@ button, input, select, textarea {
     });
   }
 
+  function showSnapshotStaleBanner(reasons, isLiveMode) {
+    const banner = document.getElementById("snapshot-stale-banner");
+    if (!banner || !reasons || reasons.length === 0) return;
+    banner.hidden = false;
+    const liveNote = isLiveMode ? "（当前视图已自动同步实时接口最新数据，但磁盘静态快照文件仍过期）" : "";
+    banner.innerHTML =
+      '<div><strong>⚠ 这是一份过时快照：</strong>' +
+      escapeHtml(reasons.join("；") + liveNote) +
+      '。请重新运行 <code>causal-ssot build</code> 重新生成。</div>';
+  }
+
+  function checkSnapshotStaleness(liveInfo, isLiveMode) {
+    if (!liveInfo || typeof liveInfo !== "object") return;
+    const snapRev = EMBEDDED_BUILD_INFO.factsRev;
+    const snapSha = EMBEDDED_BUILD_INFO.upstreamSha256 || "";
+    const liveRev = liveInfo.factsRev;
+    const liveSha = liveInfo.upstreamSha256 || "";
+    const reasons = [];
+    if (snapRev != null && liveRev != null && Number(liveRev) !== Number(snapRev)) {
+      reasons.push("页面生成于修订号 v" + snapRev + "，事实库现在是修订号 v" + liveRev);
+    }
+    if (snapSha && liveSha && snapSha !== liveSha) {
+      reasons.push("上游源文件或事实库已变更（页面指纹 " + snapSha.slice(0, 8) + "… → 最新 " + liveSha.slice(0, 8) + "…）");
+    }
+    if (reasons.length > 0) {
+      showSnapshotStaleBanner(reasons, Boolean(isLiveMode));
+    }
+  }
+
   async function detectLiveMode() {
     const proto = window.location && window.location.protocol;
     if (proto !== "http:" && proto !== "https:") {
       mode = "offline";
       updateModePill();
+      checkSnapshotStaleness(window.__CAUSAL_SSOT_BUILD_INFO__, false);
       return;
     }
     try {
       const resp = await fetch(API_BASE + "/state", { method: "HEAD", cache: "no-store" });
       if (resp && resp.ok) {
         mode = "live";
+        try {
+          const infoResp = await fetch(API_BASE + "/build-info", { cache: "no-store" });
+          if (infoResp && infoResp.ok) {
+            checkSnapshotStaleness(await infoResp.json(), true);
+          } else {
+            checkSnapshotStaleness(window.__CAUSAL_SSOT_BUILD_INFO__, true);
+          }
+        } catch (_ignored) {
+          checkSnapshotStaleness(window.__CAUSAL_SSOT_BUILD_INFO__, true);
+        }
         try {
           await reloadLiveState();
           resetDraftToBaseline();
@@ -3600,6 +3833,7 @@ button, input, select, textarea {
     }
     mode = "offline";
     updateModePill();
+    checkSnapshotStaleness(window.__CAUSAL_SSOT_BUILD_INFO__, false);
   }
 
   // Init

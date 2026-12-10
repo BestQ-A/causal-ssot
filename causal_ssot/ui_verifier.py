@@ -13,7 +13,6 @@ import re
 from typing import Any, Sequence
 
 DEFAULT_VIEWPORTS: tuple[tuple[int, int], ...] = ((1440, 900), (390, 844))
-DEFAULT_BANNED_TOKENS: tuple[str, ...] = ("A档", "B档", "C档", "CONDITIONAL", "Gate ①", "Q.E.D.")
 _EXTERNAL_CDN_RE = re.compile(
     r"""<(?:script|link)\b[^>]+(?:src|href)\s*=\s*["']https?://""",
     flags=re.IGNORECASE,
@@ -50,6 +49,7 @@ def verify_workbench_ui(
     check_interactions: bool = True,
     check_no_cdn: bool = True,
     check_plain_language: bool = True,
+    glossary_path: Path | str | None = None,
     expect_text: Sequence[str] = (),
     expect_gate_fail: Sequence[str] = (),
     expect_gate_pass: Sequence[str] = (),
@@ -58,6 +58,9 @@ def verify_workbench_ui(
     """Verify an HTML workbench or downstream dashboard across desktop & mobile viewports."""
     url, local_file = _resolve_target(target)
     failures: list[str] = []
+    from causal_ssot.lexicon import load_lexicon  # noqa: PLC0415 - single glossary source of truth
+
+    lexicon = load_lexicon(glossary_path) if check_plain_language else None
 
     if check_no_cdn and local_file is not None:
         raw_html = local_file.read_text(encoding="utf-8", errors="replace")
@@ -111,10 +114,11 @@ def verify_workbench_ui(
                         )
 
                     visible_text = page.locator("body").inner_text()
-                    if check_plain_language:
-                        for tok in DEFAULT_BANNED_TOKENS:
-                            if tok in visible_text:
-                                vp_failures.append(f"Banned cryptic token {tok!r} visible in UI")
+                    if lexicon is not None:
+                        for hit in lexicon.find_banned(visible_text):
+                            vp_failures.append(
+                                f"Banned cryptic token {hit['term']!r} visible in UI (use {hit['canonical']!r}; glossary {lexicon.source.name})"
+                            )
 
                     for needle in expect_text:
                         if needle not in visible_text:

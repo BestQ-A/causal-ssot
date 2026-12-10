@@ -347,6 +347,27 @@ class _CausalRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, state)
                 return
 
+            if method == "HEAD" and path in ("/build-info", "/api/causal/build-info"):
+                self._send_bytes(HTTPStatus.OK, "application/json; charset=utf-8", b"", head_only=True)
+                return
+
+            if method == "GET" and path in ("/build-info", "/api/causal/build-info"):
+                from causal_ssot.build import current_build_info  # noqa: PLC0415
+
+                with self.server.prop_lock:
+                    state = self.server.prop.read_state(auto_init=False)
+                    info = current_build_info(self.server.prop, int(state.get("rev", 0)))
+                    bc = getattr(self.server.prop, "build_config", None)
+                    if bc is not None and bc.manifest_path.is_file():
+                        try:
+                            m = json.loads(bc.manifest_path.read_text(encoding="utf-8"))
+                            info["manifestUpstreamSha256"] = m.get("upstreamSha256", "")
+                            info["manifestFactsRev"] = m.get("factsRev")
+                        except (OSError, json.JSONDecodeError):
+                            pass
+                self._send_json(HTTPStatus.OK, info)
+                return
+
             if method == "POST" and path in ("/simulate", "/api/causal/simulate"):
                 if not self._require_json_content_type():
                     return

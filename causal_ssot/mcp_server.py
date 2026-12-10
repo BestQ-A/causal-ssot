@@ -41,7 +41,8 @@ def _compact_issue(iss: dict[str, Any]) -> dict[str, Any]:
 
 
 def _compact_gate(gate: dict[str, Any]) -> dict[str, Any]:
-    return {
+    st = gate.get("status_text") or {}
+    out: dict[str, Any] = {
         "gate_name": gate.get("gate_name", ""),
         "domain_title": gate.get("domain_title", ""),
         "value": gate.get("value"),
@@ -50,7 +51,19 @@ def _compact_gate(gate: dict[str, Any]) -> dict[str, Any]:
         "limit": gate.get("limit"),
         "passed": bool(gate.get("passed")),
         "margin": gate.get("margin"),
+        "tier_status": gate.get("tier_status", "target_met" if gate.get("passed") else "nogo"),
+        "badge": st.get("badge", ""),
+        "source_kind": gate.get("source_kind", ""),
+        "needs_confirmation": bool(gate.get("needs_confirmation")),
     }
+    if gate.get("floor_limit") is not None:
+        out["floor_limit"] = gate["floor_limit"]
+        out["floor_passed"] = bool(gate.get("floor_passed"))
+    if gate.get("challenge_only"):
+        out["challenge_only"] = True
+    if out["needs_confirmation"]:
+        out["confirmation_label"] = gate.get("confirmation_label") or "待确认"
+    return out
 
 
 def tool_causal_status(
@@ -60,6 +73,26 @@ def tool_causal_status(
 ) -> dict[str, Any]:
     _, prop = load_propagator(project_dir, model_override=model)
     state = prop.read_state(auto_init=False)
+    pending_gates = [
+        {
+            "gate_id": gid,
+            "gate_name": g.get("gate_name", gid),
+            "source_ref": g.get("source_ref", ""),
+            "confirmation_label": g.get("confirmation_label") or "待确认",
+        }
+        for gid, g in state["gates"].items()
+        if g.get("needs_confirmation")
+    ]
+    pending_facts = [
+        {
+            "fact_id": fid,
+            "label": f.get("label", fid),
+            "source_ref": f.get("source_ref", ""),
+            "confirmation_label": "待确认",
+        }
+        for fid, f in (state.get("facts") or {}).items()
+        if f.get("needs_confirmation")
+    ]
     return {
         "modelId": state["modelId"],
         "modelTitle": state["modelTitle"],
@@ -68,6 +101,10 @@ def tool_causal_status(
         "readOnly": prop.read_only,
         **({"readOnlyNote": prop.read_only_note} if prop.read_only and prop.read_only_note else {}),
         "summary": state["summary"],
+        "pendingConfirmation": {
+            "gates": pending_gates,
+            "facts": pending_facts,
+        },
         "gates": {gid: _compact_gate(g) for gid, g in state["gates"].items()},
         "verdicts": [
             {

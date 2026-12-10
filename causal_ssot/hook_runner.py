@@ -89,6 +89,13 @@ def _build_alert_text(
         extra = f" 等 {len(stale_slots)} 处" if len(stale_slots) > 3 else ""
         lines.append(f"待人工复核文档槽位：{slot_names}{extra}（禁止静默覆盖，需呈现差异并由人工确认后 causal_ack）。")
 
+    pend_g_raw = s.get("pendingConfirmationGates") or ()
+    pend_f_raw = s.get("pendingConfirmationFacts") or ()
+    pend_g = len(pend_g_raw) if isinstance(pend_g_raw, (list, tuple, set)) else int(pend_g_raw)
+    pend_f = len(pend_f_raw) if isinstance(pend_f_raw, (list, tuple, set)) else int(pend_f_raw)
+    if pend_g or pend_f:
+        lines.append(f"待确认来源：{pend_g} 个门禁阈值、{pend_f} 项事实标注为模型假设（待确认），引用前请向用户核实。")
+
     lines.append("操作要求：调整任何耦合参数前必须先调用 causal_simulate 零落盘预演，确认无新增违规后再 causal_commit。")
 
     text = "\n".join(lines)

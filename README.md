@@ -17,9 +17,9 @@ agy plugin install https://github.com/BestQ-A/causal-ssot
 ```
 
 This enables:
-- **MCP Server (`causal-ssot-mcp`)**: `causal_status`, `causal_simulate`, `causal_commit`, `causal_issues`, `causal_ack`
-- **SessionStart Hook**: Silently returns `{}` on unrelated projects; injects compact open `critical`/`high` issue and stale-doc alerts when `.causal-ssot.json` is present
-- **Skill (`causal-ssot`)**: Enforces simulate-before-commit, collateral-violation escalation with counterfactual fixes, human-guarded doc protection, and built-in `migrate` / `verify-ui` commands
+- **MCP Server (`causal-ssot-mcp`)**: `causal_status`, `causal_simulate`, `causal_commit`, `causal_issues`, `causal_ack`, `causal_explain`, `causal_sweep`
+- **SessionStart Hook**: Silently returns `{}` on unrelated projects; injects compact open `critical`/`high` issue, stale-doc, and unconfirmed `model_assumption` alerts when `.causal-ssot.json` is present
+- **Skill (`causal-ssot`)**: Enforces simulate-before-commit, collateral-violation escalation with counterfactual fixes, human-guarded doc protection, provenance/lexicon/build-lock guardrails, and built-in `build` / `migrate` / `verify-ui` commands
 
 ### 2. Global Python CLI (`causal-ssot` & `causal-ssot-mcp`)
 
@@ -81,13 +81,14 @@ Global flags can appear before or after any subcommand: `--project PATH`, `--mod
 | `commit` | Atomic SQLite update + JSON export + Markdown `@embed causal:` compilation + downstream HTML `@sync causal-bar` refresh |
 | `ack <issue_id>` | Record audit note on an issue; clears `stale_flag` and resolves when acknowledging `stale_conclusion::*` |
 | `issues` | Filter issues (`--severity`, `--type`, `--status`) with CI exit codes (`--fail-on-critical`, `--fail-on-high` -> exit `2`) |
-| `build-html` | Generate standalone zero-CDN dual-mode (`file://` + HTTP) interactive HTML workbench (`--output PATH`) |
-| `explain <query>` | Question-driven causal dossier for a node/fact/rule (id or keyword): inputs, upstream levers ranked by sensitivity, downstream gates, related issues, equation `file:line`; `--factor` flags unmodeled factors |
+| `build` | Run topological build steps declared in `.causal-ssot.json`, scan outputs against the single glossary, and write `build_manifest.json` + `build_info.js` |
+| `build-html` | Generate standalone zero-CDN dual-mode (`file://` + HTTP) interactive HTML workbench (`--output PATH`) with embedded staleness metadata |
+| `explain <query>` | Question-driven causal dossier for a node/fact/rule (id or keyword): inputs, upstream levers ranked by sensitivity, downstream gates, provenance, related issues, equation `file:line`; `--factor` flags unmodeled factors |
 | `sweep <lever>` | Tolerance boundary scan: where each gate flips, safe interval, and compensations for `--value` probes |
 | `migrate` | Losslessly migrate an existing SQLite DB when `ModelSpec` adds/removes nodes, gates, facts, or slots (`--dry-run`, `--prune-removed`, `--build-html`) |
-| `verify-ui` | Headless Playwright dual-viewport (`1440x900` & `390x844`) verifier with `--no-proxy-server`, zero-overflow/console checks, and gate/text assertions |
-| `check` | Health audit: DAG acyclicity, SQLite `PRAGMA foreign_key_check`, JSON snapshot freshness, open critical issues, stale slots (`--strict` -> exit `2`) |
-| `serve` | Local loopback HTTP API (`GET /state`, `POST /simulate`, `/commit`, `/issues/ack`) + live HTML workbench |
+| `verify-ui` | Headless Playwright dual-viewport (`1440x900` & `390x844`) verifier with `--no-proxy-server`, zero-overflow/console checks, single-glossary prose check, and gate/text assertions |
+| `check` | Health audit: DAG acyclicity, provenance, SQLite `PRAGMA foreign_key_check`, build-manifest hash lock, single-glossary label scan, snapshots, open critical issues, stale slots (`--build-only` for <1 s drift check; `--strict` -> exit `2`) |
+| `serve` | Local loopback HTTP API (`GET /state`, `GET /build-info`, `POST /simulate`, `/commit`, `/issues/ack`) + live HTML workbench |
 
 ---
 
@@ -102,6 +103,32 @@ Pure-stdlib JSON-RPC 2.0 stdio server supporting both `Content-Length` and newli
 5. `causal_ack` — acknowledge issue and clear stale `human_guarded` doc slots
 6. `causal_explain` — return exactly the causal context a question needs (call instead of reading model source code)
 7. `causal_sweep` — answer "will value V still pass / how far can X be relaxed"
+
+## Anti-Data-Drift Mechanisms
+
+1. **Build Manifest Hash Lock (`causal-ssot build` / `check --build-only`)**: Declare `build` (`upstream_files`, `downstream_outputs`, topological `steps` with `after`, `manifest_path`) in `.causal-ssot.json`. `build` writes `build_manifest.json` locking upstream file SHA-256s, canonical SQLite `facts` row SHA-256, and downstream SHA-256s; `check --build-only` classifies drift in `< 1 s` as `upstream_changed_not_rebuilt` or `downstream_hand_edited`.
+2. **Strong Provenance Schema**: Every `GateSpec` and `FactSpec` requires `source_kind ∈ {user_decision, spec_doc, vendor_quote, physics_identity, model_assumption}` and a non-empty `source_ref`. Pure challenge gates use `floor_limit=None, challenge_only=True`; any non-None `floor_limit` requires a non-empty `floor_source_ref` or fails fast at model load. `model_assumption` entries automatically carry a `待确认` pending-confirmation badge across API, MCP, CLI, and HTML UI.
+3. **Single Lexicon (`glossary.json`)**: Point `.causal-ssot.json` `"glossary"` at one JSON glossary (`[{termId, canonicalZh, bannedAliases}]`). Build checks, `check --strict`, and `verify-ui` all load banned terms dynamically from that file (with built-in `default_glossary.json` fallback).
+4. **Pure-Function Gate Wording + Dimensional Invariant**: `format_gate_status(gate)` renders badges, alert titles, and requirement strings strictly from that gate's own `(comparator, limit, floor_limit, unit, challenge_only)` with zero hardcoded thresholds, verified by property tests checking `foreign_numbers(wording, gate) == []`.
+5. **Runtime Stale-Snapshot Self-Check**: Exported HTML embeds `factsRev` and `upstreamSha256` and silently compares on load against `build_info.js` (offline `file://`) or `GET /api/causal/build-info` (live HTTP), displaying a top alert banner whenever the snapshot lags behind.
+
+```json
+{
+  "model": "causal_model.json",
+  "glossary": "glossary.json",
+  "build": {
+    "upstream_files": ["causal_model.json", "data/bom.json", "glossary.json"],
+    "downstream_outputs": [".causal_ssot/*.json", ".causal_ssot/workbench.html", "docs/*.md"],
+    "steps": [
+      {"name": "bom", "command": "{python} scripts/build_bom.py"},
+      {"builtin": "export_snapshots", "after": ["bom"]},
+      {"builtin": "compile_embeds", "after": ["export_snapshots"]},
+      {"builtin": "sync_html_bars", "after": ["compile_embeds"]},
+      {"builtin": "build_html", "after": ["sync_html_bars"]}
+    ]
+  }
+}
+```
 
 ## Wrapping an Existing Engine (Read-Only Query Layer)
 

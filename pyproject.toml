@@ -23,3 +23,6 @@ causal-ssot-mcp = "causal_ssot.mcp_server:main"
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["causal_ssot*"]
+
+[tool.setuptools.package-data]
+causal_ssot = ["default_glossary.json"]

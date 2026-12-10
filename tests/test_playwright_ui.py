@@ -45,9 +45,9 @@ def _build_synthetic_coupled_spec() -> ModelSpec:
             DomainSpec("cost", "算力成本域", color="#d97706"),
         ),
         facts=(
-            FactSpec("infra.multi_zone", "ops", "跨可用区容灾开关", False, "bool", "开关", linked_nodes=("replicas",)),
-            FactSpec("review.cert_deadline", "expiry", "压测报告失效日", "2026-12-13", "str", "日期", linked_nodes=("p99_ms",)),
-            FactSpec("review.cert_renewed", "expiry", "压测报告已续签", False, "bool", "开关", linked_nodes=("p99_ms",)),
+            FactSpec("infra.multi_zone", "ops", "跨可用区容灾开关", False, "bool", "开关", source_ref="架构容灾配置", linked_nodes=("replicas",), source_kind="user_decision"),
+            FactSpec("review.cert_deadline", "expiry", "压测报告失效日", "2026-12-13", "str", "日期", source_ref="压测报告台账", linked_nodes=("p99_ms",), source_kind="spec_doc"),
+            FactSpec("review.cert_renewed", "expiry", "压测报告已续签", False, "bool", "开关", source_ref="压测报告台账", linked_nodes=("p99_ms",), source_kind="user_decision"),
         ),
         nodes=(
             NodeSpec("replicas", "同步副本数", "个", "exogenous", "reliability", default_value=1, choices=(1, 2, 3)),
@@ -61,7 +61,7 @@ def _build_synthetic_coupled_spec() -> ModelSpec:
                 "reliability",
                 parents=("replicas",),
                 expr="15 if replicas == 1 else 0",
-                gate=GateSpec("<=", 0.0, "零丢数门禁", "核心服务要求 RPO = 0", MarginRule("none")),
+                gate=GateSpec("<=", 0.0, "零丢数门禁", "核心服务要求 RPO = 0", MarginRule("none"), source_kind="spec_doc", source_ref="高可用 SLA 规范"),
             ),
             NodeSpec(
                 "p99_ms",
@@ -71,7 +71,7 @@ def _build_synthetic_coupled_spec() -> ModelSpec:
                 "latency",
                 parents=("replicas", "shards", "cache_ratio"),
                 expr="round(35.0 + (replicas - 1) * 38.0 + 180.0 / shards * (1.0 - cache_ratio * 0.6), 2)",
-                gate=GateSpec("<=", 110.0, "P99 延迟门禁", "核心写入 P99 不超过 110 ms", MarginRule("relative", 0.12)),
+                gate=GateSpec("<=", 110.0, "P99 延迟门禁", "核心写入 P99 不超过 110 ms", MarginRule("relative", 0.12), source_kind="spec_doc", source_ref="写入延迟 SLA 规范"),
             ),
             NodeSpec(
                 "monthly_cost_k",
@@ -81,7 +81,7 @@ def _build_synthetic_coupled_spec() -> ModelSpec:
                 "cost",
                 parents=("replicas", "shards"),
                 expr="round(25.0 + replicas * 20.0 + shards * 8.0, 2)",
-                gate=GateSpec("<=", 160.0, "月度成本门禁", "月度算力预算不超过 160 千元", MarginRule("relative", 0.12)),
+                gate=GateSpec("<=", 160.0, "月度成本门禁", "月度算力预算不超过 160 千元", MarginRule("relative", 0.12), source_kind="user_decision", source_ref="季度预算上限拍板"),
             ),
         ),
         edges=(

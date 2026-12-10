@@ -370,15 +370,30 @@ def _explain_node(
 
     if node.gate is not None:
         g = base["gates"][nid]
-        gate_info = {
+        st = g.get("status_text") or {}
+        gate_info: dict[str, Any] = {
             "name": node.gate.name,
-            "requirement": f"{node.gate.comparator} {node.gate.limit:g} {node.unit}".strip(),
+            "requirement": st.get("requirement") or f"{node.gate.comparator} {node.gate.limit:g} {node.unit}".strip(),
             "rationale": node.gate.rationale,
             "passed": g["passed"],
             "margin": g["margin"],
+            "status_text": st,
+            "source_kind": g.get("source_kind", node.gate.source_kind),
+            "source_label": g.get("source_label", ""),
+            "source_ref": g.get("source_ref", node.gate.source_ref),
+            "needs_confirmation": bool(g.get("needs_confirmation")),
         }
-        for extra_key in ("tier_status", "floor_limit", "floor_passed"):
-            if extra_key in g:
+        if gate_info["needs_confirmation"]:
+            gate_info["confirmation_label"] = g.get("confirmation_label") or "待确认"
+        for extra_key in (
+            "tier_status",
+            "floor_limit",
+            "floor_passed",
+            "challenge_only",
+            "floor_source_kind",
+            "floor_source_ref",
+        ):
+            if extra_key in g and g[extra_key] is not None:
                 gate_info[extra_key] = g[extra_key]
         out["gate"] = gate_info
 
@@ -467,6 +482,8 @@ def _explain_node(
         hints.append("存在建模缺口嫌疑：先向用户说明「当前结论没有考虑这些因素」，再决定是否改模型；不要直接相信当前门禁颜色。")
     if node.gate is not None and not out["gate"]["passed"]:
         hints.append("门禁未达标：查看 relatedIssues 的反事实修复，或对 upstreamLevers 第一项运行 causal_sweep 找可行区间。")
+    if node.gate is not None and out["gate"].get("needs_confirmation"):
+        hints.append("该门禁阈值目前标注为模型假设（待确认），引用或定案前请向用户核实正式口径。")
     if node.role == "exogenous":
         hints.append(f"要回答「{node.title} 改到多少还能过」，运行 causal_sweep(lever=\"{nid}\")。")
     src = out["source"]
@@ -492,9 +509,12 @@ def _explain_fact(prop: CausalPropagator, state: Mapping[str, Any], fid: str) ->
         "current": {
             "value": fact.get("value"),
             "display": _fmt(prop, fact.get("value"), fact.get("unit", "")),
+            "source_kind": fact.get("source_kind", ""),
             "source_ref": fact.get("source_ref"),
             "evidence_date": fact.get("evidence_date"),
             "evidence_tier": fact.get("evidence_tier"),
+            "needs_confirmation": bool(fact.get("needs_confirmation")),
+            **({"confirmation_label": "待确认"} if fact.get("needs_confirmation") else {}),
         },
         "causalNote": "业务事实不直接进入计算方程，而是通过下列规则影响问题判定，并通过关联节点驱动文档过时检测。",
         "linkedNodes": [{"id": n, "title": prop.model.nodes[n].title} for n in linked if n in prop.model.nodes],

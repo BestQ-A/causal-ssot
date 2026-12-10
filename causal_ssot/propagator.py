@@ -12,6 +12,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 from causal_ssot.compilers import compile_markdown_causal_embeds, sync_html_causal_bars
 from causal_ssot.dag_engine import StructuralCausalModel
+from causal_ssot.gate_text import format_gate_status
 from causal_ssot.safe_expr import compile_safe_expr
 from causal_ssot.spec import (
     ContradictionRule,
@@ -27,6 +28,7 @@ from causal_ssot.store import (
     SCHEMA_VERSION,
     coerce_value,
     connect_sqlite,
+    ensure_schema_columns,
     infer_value_type,
     now_iso,
     parse_iso_date,
@@ -121,6 +123,9 @@ class CausalPropagator:
         self.spec = spec
         self.read_only = bool(read_only)
         self.read_only_note = read_only_note
+        # Attached by loader.load_propagator when `.causal-ssot.json` declares them
+        self.build_config: Any = None
+        self.glossary_path: Path | None = None
         self.model = StructuralCausalModel(spec)
         self.root = Path(root_dir).resolve()
 
@@ -165,6 +170,10 @@ class CausalPropagator:
         self._fact_link_map: dict[str, tuple[str, ...]] = {
             f.fact_id: tuple(f.linked_nodes) for f in spec.facts
         }
+        self._spec_fact_source_kind: dict[str, str] = {
+            **{n.node_id: (n.source_kind or "model_assumption") for n in spec.nodes if n.role == "exogenous"},
+            **{f.fact_id: f.source_kind for f in spec.facts},
+        }
 
     def _ensure_writable(self, action: str) -> None:
         if self.read_only:
@@ -173,8 +182,11 @@ class CausalPropagator:
                 f"该项目以只读查询方式接入 causal-ssot（.causal-ssot.json 中 read_only=true），禁止执行「{action}」写入。{note}"
             )
 
-    def _connect(self) -> sqlite3.Connection:
-        return connect_sqlite(self.db_path)
+    def _connect(self, *, writable: bool = False) -> sqlite3.Connection:
+        conn = connect_sqlite(self.db_path)
+        if writable and not self.read_only:
+            ensure_schema_columns(conn)
+        return conn
 
     def _load_extra_context(self) -> dict[str, Any]:
         if self.spec.context_loader is None:
@@ -198,12 +210,13 @@ class CausalPropagator:
                     "value": node.default_value,
                     "value_type": infer_value_type(node.default_value),
                     "unit": node.unit,
-                    "source_ref": source_ref,
+                    "source_ref": node.source_ref or source_ref,
                     "evidence_date": as_of_date,
                     "evidence_tier": "scm_baseline",
                     "bound_lever_id": nid,
                     "updated_at": now,
                     "rev": 1,
+                    "source_kind": node.source_kind or "model_assumption",
                 }
             )
         for fs in self.spec.facts:
@@ -221,8 +234,11 @@ class CausalPropagator:
                     "bound_lever_id": fs.bound_lever_id,
                     "updated_at": now,
                     "rev": 1,
+                    "source_kind": fs.source_kind,
                 }
             )
+        for r in rows:
+            r["needs_confirmation"] = r["source_kind"] == "model_assumption"
         return rows
 
     def _impacted_docs_for_nodes(self, nodes: set[str]) -> list[dict[str, str]]:
@@ -322,8 +338,15 @@ class CausalPropagator:
                                 break
                 fixes = self.model.suggest_fixes_for_gate(ctx.current_do, gid, max_fixes=3)
                 impacted_docs = self._impacted_docs_for_nodes({gid, *changed_levers, *changed_fact_ids})
-                sev = "critical" if is_collateral else "high"
-                prefix = "【新引发连带违约】" if is_collateral else "【硬门禁未达标】"
+                wording = g_after.get("status_text") or format_gate_status(g_after)
+                tier = wording["tier"]
+                if tier == "nogo":
+                    sev = "critical" if is_collateral else "high"
+                elif tier == "floor_met":
+                    sev = "medium"
+                else:
+                    sev = "low"
+                prefix = ("【新引发连带违约】" if is_collateral else "") + wording["title_prefix"]
                 issues.append(
                     {
                         "issue_id": f"gate_violation::{gid}",
@@ -337,8 +360,8 @@ class CausalPropagator:
                         "causal_chain": self.model.format_causal_chain(paths, gid),
                         "before_value": self.spec.format_display(g_before["value"], node.unit) if g_before else "初始基线",
                         "after_value": self.spec.format_display(g_after["value"], node.unit),
-                        "threshold_desc": f"{g_after['comparator']} {g_after['limit']:g} {node.unit}".strip(),
-                        "margin_desc": f"超出红线 {abs(float(g_after['margin'])):.4g} {node.unit}".strip(),
+                        "threshold_desc": wording["requirement"],
+                        "margin_desc": f"距挑战目标还差 {abs(float(g_after['margin'])):.4g} {node.unit}".strip() + f"（{wording['badge']}）",
                         "counterfactual_fixes": fixes,
                         "impacted_docs": impacted_docs,
                         "first_detected_at": now,
@@ -380,7 +403,7 @@ class CausalPropagator:
                         "causal_chain": f"{node.title}（当前通过但临近门限红线）",
                         "before_value": self.spec.format_display(g_before["value"], node.unit) if g_before else "初始基线",
                         "after_value": self.spec.format_display(g_after["value"], node.unit),
-                        "threshold_desc": f"{g_after['comparator']} {g_after['limit']:g} {node.unit}".strip(),
+                        "threshold_desc": (g_after.get("status_text") or format_gate_status(g_after))["requirement"],
                         "margin_desc": warn_reason,
                         "counterfactual_fixes": fixes,
                         "impacted_docs": self._impacted_docs_for_nodes({gid}),
@@ -749,6 +772,7 @@ class CausalPropagator:
                 "openIssueCount": len(issues),
                 "activeIssueCount": len(issues),
                 "staleDocSlotCount": 0,
+                **self._provenance_and_tier_counts(gates, facts_map),
             },
             "facts": facts_map,
             "values": eval_res["values"],
@@ -796,7 +820,7 @@ class CausalPropagator:
         if force and self.db_path.is_file():
             self.db_path.unlink()
 
-        with closing(self._connect()) as conn:
+        with closing(self._connect(writable=True)) as conn:
             conn.executescript(SCHEMA_SQL)
             conn.executemany(
                 "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
@@ -814,8 +838,8 @@ class CausalPropagator:
                     """
                     INSERT INTO facts(
                         fact_id, category, label, value_json, value_type, unit,
-                        source_ref, evidence_date, evidence_tier, bound_lever_id, updated_at, rev
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        source_ref, evidence_date, evidence_tier, bound_lever_id, updated_at, rev, source_kind
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         r["fact_id"],
@@ -830,6 +854,7 @@ class CausalPropagator:
                         r["bound_lever_id"],
                         r["updated_at"],
                         r["rev"],
+                        r["source_kind"],
                     ),
                 )
             self._write_snapshot_tables(conn, eval_res, verdicts, now)
@@ -1022,8 +1047,11 @@ class CausalPropagator:
         rows = conn.execute("SELECT * FROM facts ORDER BY category, fact_id").fetchall()
         out: dict[str, dict[str, Any]] = {}
         for r in rows:
-            out[r["fact_id"]] = {
-                "fact_id": r["fact_id"],
+            fid = r["fact_id"]
+            raw_sk = (r["source_kind"] if "source_kind" in r.keys() else "") or ""
+            eff_sk = raw_sk or self._spec_fact_source_kind.get(fid, "") or "model_assumption"
+            out[fid] = {
+                "fact_id": fid,
                 "category": r["category"],
                 "label": r["label"],
                 "value": json.loads(r["value_json"]),
@@ -1035,6 +1063,8 @@ class CausalPropagator:
                 "bound_lever_id": r["bound_lever_id"],
                 "updated_at": r["updated_at"],
                 "rev": int(r["rev"]),
+                "source_kind": eff_sk,
+                "needs_confirmation": eff_sk == "model_assumption",
             }
         return out
 
@@ -1066,6 +1096,8 @@ class CausalPropagator:
                         "limit": r["gate_limit"],
                         "comparator": r["gate_comparator"],
                     }
+                    if node.gate is not None:
+                        self.model._decorate_gate(r["node_id"], gates[r["node_id"]])
             verdicts = [
                 {
                     "verdict_id": r["verdict_id"],
@@ -1167,6 +1199,7 @@ class CausalPropagator:
                 "openIssueCount": len(open_issues),
                 "activeIssueCount": len(active_issues),
                 "staleDocSlotCount": sum(1 for s in slots if s["stale_flag"]),
+                **self._provenance_and_tier_counts(gates, facts),
             },
             "facts": facts,
             "values": values,
@@ -1400,12 +1433,18 @@ class CausalPropagator:
         actor: str = "engineer",
         reason: str = "更新事实库并触发因果级联传播",
         source_ref: str | None = None,
+        source_kind: str | None = None,
         as_of_date: str | None = None,
         compile_embeds: bool = True,
         sync_html_bars: bool = True,
     ) -> dict[str, Any]:
         """Atomically persist fact updates to SQLite, recompute DAG, emit issues, and refresh docs/exports."""
         self._ensure_writable("commit")
+        if source_kind is not None:
+            from causal_ssot.gate_text import VALID_SOURCE_KINDS  # noqa: PLC0415
+
+            if source_kind not in VALID_SOURCE_KINDS:
+                raise ValueError(f"Invalid source_kind={source_kind!r}; expected one of {VALID_SOURCE_KINDS}")
         if not self.db_path.is_file():
             self.init_db(as_of_date=as_of_date)
 
@@ -1417,7 +1456,7 @@ class CausalPropagator:
         stale_by_id = {s["slot_id"]: s for s in prep["stale_slots"]}
         auto_by_id = {s["slot_id"]: s for s in prep["auto_slots_refreshed"]}
 
-        with closing(self._connect()) as conn:
+        with closing(self._connect(writable=True)) as conn:
             for cf in prep["changed_facts"]:
                 fid = cf["fact_id"]
                 fmeta = prep["after_facts"][fid]
@@ -1426,6 +1465,7 @@ class CausalPropagator:
                     UPDATE facts
                     SET value_json = ?, updated_at = ?, rev = ?,
                         source_ref = COALESCE(?, source_ref),
+                        source_kind = COALESCE(?, source_kind),
                         evidence_date = ?
                     WHERE fact_id = ?
                     """,
@@ -1434,6 +1474,7 @@ class CausalPropagator:
                         now,
                         new_rev,
                         source_ref,
+                        source_kind,
                         prep["as_of_date"],
                         fid,
                     ),
@@ -1549,7 +1590,7 @@ class CausalPropagator:
         self._ensure_writable("ack")
         self.read_state(auto_init=True)
         now = now_iso()
-        with closing(self._connect()) as conn:
+        with closing(self._connect(writable=True)) as conn:
             row = conn.execute("SELECT issue_id, status FROM causal_issues WHERE issue_id = ?", (issue_id,)).fetchone()
             if row is None:
                 raise KeyError(f"Unknown issue_id: {issue_id}")
@@ -1656,8 +1697,7 @@ class CausalPropagator:
             }
 
         now = now_iso()
-        with closing(self._connect()) as conn:
-            conn.executescript(SCHEMA_SQL)
+        with closing(self._connect(writable=False)) as conn:
             meta = {r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM meta").fetchall()}
             existing_facts = self._load_facts_from_conn(conn)
             existing_slots = {
@@ -1696,6 +1736,7 @@ class CausalPropagator:
                     **seed_row,
                     "value": val,
                     "source_ref": old["source_ref"] or seed_row["source_ref"],
+                    "source_kind": old["source_kind"] or seed_row["source_kind"],
                     "evidence_date": old["evidence_date"] or seed_row["evidence_date"],
                     "evidence_tier": old["evidence_tier"] or seed_row["evidence_tier"],
                     "updated_at": old["updated_at"],
@@ -1785,16 +1826,18 @@ class CausalPropagator:
                 },
             }
 
-        with closing(self._connect()) as conn:
+        with closing(self._connect(writable=True)) as conn:
+            conn.executescript(SCHEMA_SQL)
             # 1. Upsert migrated & newly added facts (preserving existing live values!)
             for fid, row in merged_facts.items():
                 conn.execute(
                     """
                     INSERT INTO facts(
                         fact_id, category, label, value_json, value_type, unit,
-                        source_ref, evidence_date, evidence_tier, bound_lever_id, updated_at, rev
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        source_ref, evidence_date, evidence_tier, bound_lever_id, updated_at, rev, source_kind
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(fact_id) DO UPDATE SET
+                        source_kind=excluded.source_kind,
                         category=excluded.category,
                         label=excluded.label,
                         value_json=excluded.value_json,
@@ -1815,6 +1858,7 @@ class CausalPropagator:
                         row["bound_lever_id"],
                         row["updated_at"],
                         row["rev"],
+                        row["source_kind"],
                     ),
                 )
             if prune_removed:
@@ -1952,6 +1996,20 @@ class CausalPropagator:
         st = state or self.read_state()
         return sync_html_causal_bars(self.root, self.docs_dirs, st, workbench_path=self.workbench_path)
 
+    @staticmethod
+    def _provenance_and_tier_counts(
+        gates: Mapping[str, Mapping[str, Any]], facts: Mapping[str, Mapping[str, Any]]
+    ) -> dict[str, Any]:
+        tiers = [g.get("tier_status") for g in gates.values()]
+        return {
+            "floorGatesPassed": sum(1 for g in gates.values() if g.get("floor_passed", g.get("passed"))),
+            "nogoGates": sum(1 for t in tiers if t == "nogo"),
+            "floorOnlyGates": sum(1 for t in tiers if t == "floor_met"),
+            "challengeUnmetGates": sum(1 for t in tiers if t == "challenge_unmet"),
+            "pendingConfirmationGates": sorted(gid for gid, g in gates.items() if g.get("needs_confirmation")),
+            "pendingConfirmationFacts": sorted(fid for fid, f in facts.items() if f.get("needs_confirmation")),
+        }
+
     def _export_snapshots(self, state: Mapping[str, Any]) -> None:
         write_json_atomic(
             self.facts_json_path,
@@ -1993,6 +2051,10 @@ class CausalPropagator:
                 "allIssues": state["allIssues"],
             },
         )
+        if getattr(self, "build_config", None) is not None:
+            from causal_ssot.build import write_build_info  # noqa: PLC0415
+
+            write_build_info(self, facts_rev=int(state["rev"]))
 
     # Compatibility aliases matching reference propagator naming
     simulate_fact_patch = simulate

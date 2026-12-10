@@ -50,6 +50,8 @@ class ProjectConfig:
     manifest_path: Path | None = None
     read_only: bool = False
     read_only_note: str = ""
+    glossary_path: Path | None = None
+    build: Any = None  # causal_ssot.build.BuildConfig | None
 
 
 def _parse_read_only(raw: Any) -> tuple[bool, str]:
@@ -118,6 +120,16 @@ def load_project_config(
         docs_dirs = tuple(_resolve_path(root_dir, d, "docs") for d in raw_docs)
         as_of_date = as_of_override or data.get("as_of_date")
         read_only, read_only_note = _parse_read_only(data.get("read_only"))
+        glossary_path = _resolve_path(root_dir, data["glossary"], "glossary.json") if data.get("glossary") else None
+        from causal_ssot.build import parse_build_config  # noqa: PLC0415
+
+        build_cfg = parse_build_config(
+            data.get("build"),
+            root=root_dir,
+            default_db=db_path,
+            default_manifest_dir=exports_dir,
+            read_only=read_only,
+        )
         return ProjectConfig(
             root_dir=root_dir,
             model_ref=model_ref,
@@ -129,6 +141,8 @@ def load_project_config(
             manifest_path=manifest_path,
             read_only=read_only,
             read_only_note=read_only_note,
+            glossary_path=glossary_path,
+            build=build_cfg,
         )
 
     if not model_override:
@@ -239,12 +253,13 @@ def load_model_spec_from_json(path: Path) -> ModelSpec:
             default=f["default"],
             value_type=str(f["value_type"]),
             unit=str(f.get("unit", "")),
-            source_ref=str(f.get("source_ref", path.name)),
+            source_ref=str(f.get("source_ref", "")),
             evidence_date=str(f.get("evidence_date", "")),
             evidence_tier=str(f.get("evidence_tier", "observed")),
             bound_lever_id=f.get("bound_lever_id"),
             linked_nodes=tuple(f.get("linked_nodes") or ()),
             choices=tuple(f.get("choices") or ()),
+            source_kind=str(f.get("source_kind", "")),
         )
         for f in data.get("facts", [])
     )
@@ -265,12 +280,24 @@ def load_model_spec_from_json(path: Path) -> ModelSpec:
                 if mr_raw
                 else None
             )
+            raw_lim = g["limit"]
+            if isinstance(raw_lim, bool) or not isinstance(raw_lim, (int, float)):
+                raise ValueError(f"Gate {n['node_id']!r} limit must be numeric, got {raw_lim!r}")
+            raw_floor = g.get("floor_limit")
+            if raw_floor is not None and (isinstance(raw_floor, bool) or not isinstance(raw_floor, (int, float))):
+                raise ValueError(f"Gate {n['node_id']!r} floor_limit must be numeric or null, got {raw_floor!r}")
             gate_obj = GateSpec(
                 comparator=str(g["comparator"]),
-                limit=float(g["limit"]),
+                limit=float(raw_lim),
                 name=str(g["name"]),
                 rationale=str(g.get("rationale", "")),
                 margin_rule=mr_obj,
+                source_kind=str(g.get("source_kind", "")),
+                source_ref=str(g.get("source_ref", "")),
+                floor_limit=(float(raw_floor) if raw_floor is not None else None),
+                floor_source_kind=str(g.get("floor_source_kind") or ""),
+                floor_source_ref=str(g.get("floor_source_ref") or ""),
+                challenge_only=bool(g.get("challenge_only", False)),
             )
         nodes.append(
             NodeSpec(
@@ -291,6 +318,8 @@ def load_model_spec_from_json(path: Path) -> ModelSpec:
                 max_value=n.get("max_value"),
                 step=n.get("step"),
                 suggested_fixes=_parse_repair_options(n.get("suggested_fixes")),
+                source_kind=str(n.get("source_kind", "")),
+                source_ref=str(n.get("source_ref", "")),
             )
         )
 
@@ -518,4 +547,6 @@ def load_propagator(
         read_only=cfg.read_only,
         read_only_note=cfg.read_only_note,
     )
+    prop.build_config = cfg.build
+    prop.glossary_path = cfg.glossary_path
     return cfg, prop

@@ -1,0 +1,22 @@
+[
+  {
+    "termId": "plain.tier_codes",
+    "canonicalZh": "用直白描述代替档位代号（如「挑战目标 / 底线目标」「核心已确认清单」）",
+    "bannedAliases": ["A档", "B档", "C档"]
+  },
+  {
+    "termId": "plain.conditional_status",
+    "canonicalZh": "有条件通过（写明条件）",
+    "bannedAliases": ["CONDITIONAL"]
+  },
+  {
+    "termId": "plain.gate_codes",
+    "canonicalZh": "写出门禁的中文全名（如「P95 响应延迟门禁」）",
+    "bannedAliases": ["Gate ①"]
+  },
+  {
+    "termId": "plain.proof_marker",
+    "canonicalZh": "证明完毕 / 已验证",
+    "bannedAliases": ["Q.E.D."]
+  }
+]

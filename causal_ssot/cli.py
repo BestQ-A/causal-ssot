@@ -11,7 +11,7 @@ import sys
 from typing import Any
 
 from causal_ssot import __version__
-from causal_ssot.loader import MANIFEST_FILENAME, ProjectConfig, load_propagator
+from causal_ssot.loader import MANIFEST_FILENAME, ProjectConfig, load_project_config, load_propagator
 from causal_ssot.store import connect_sqlite, verify_foreign_keys, write_json_atomic
 
 SEVERITY_CHOICES = ("critical", "high", "medium", "low")
@@ -90,6 +90,8 @@ def _starter_model_payload(today_str: str) -> dict[str, Any]:
                 "min_value": 4,
                 "max_value": 64,
                 "step": 4,
+                "source_kind": "model_assumption",
+                "source_ref": "starter 模板默认批大小",
             },
             {
                 "node_id": "replicas",
@@ -101,6 +103,8 @@ def _starter_model_payload(today_str: str) -> dict[str, Any]:
                 "min_value": 1,
                 "max_value": 16,
                 "step": 1,
+                "source_kind": "model_assumption",
+                "source_ref": "starter 模板默认副本数",
             },
             {
                 "node_id": "p95_latency_ms",
@@ -116,6 +120,8 @@ def _starter_model_payload(today_str: str) -> dict[str, Any]:
                     "limit": 120.0,
                     "name": "P95 延迟 ≤ 120 ms",
                     "rationale": "超出 120 ms 将触发用户体感卡顿",
+                    "source_kind": "model_assumption",
+                    "source_ref": "starter 模板示例延迟上限（请替换为正式 SLA）",
                     "margin_rule": {
                         "kind": "relative",
                         "threshold": 0.10,
@@ -137,6 +143,8 @@ def _starter_model_payload(today_str: str) -> dict[str, Any]:
                     "limit": 160.0,
                     "name": "吞吐量 ≥ 160 RPS",
                     "rationale": "需满足高峰期并发请求",
+                    "source_kind": "model_assumption",
+                    "source_ref": "starter 模板示例吞吐目标（请替换为正式容量需求）",
                     "margin_rule": {
                         "kind": "relative",
                         "threshold": 0.12,
@@ -158,6 +166,8 @@ def _starter_model_payload(today_str: str) -> dict[str, Any]:
                     "limit": 40.0,
                     "name": "月度成本 ≤ 40 千元",
                     "rationale": "季度预算硬约束",
+                    "source_kind": "model_assumption",
+                    "source_ref": "starter 模板示例预算上限（请替换为正式预算单）",
                     "margin_rule": {
                         "kind": "relative",
                         "threshold": 0.15,
@@ -206,6 +216,7 @@ def _starter_model_payload(today_str: str) -> dict[str, Any]:
                 "default": False,
                 "value_type": "bool",
                 "unit": "",
+                "source_kind": "user_decision",
                 "source_ref": "starter_template",
                 "evidence_date": today_str,
                 "evidence_tier": "observed",
@@ -391,6 +402,15 @@ def _cmd_status(args: argparse.Namespace) -> int:
         f"问题: 活跃 {s['activeIssueCount']}（未处理 {s['openIssueCount']}） | "
         f"待复核人工文档槽位: {s['staleDocSlotCount']}"
     )
+    pend_g_raw = s.get("pendingConfirmationGates") or ()
+    pend_f_raw = s.get("pendingConfirmationFacts") or ()
+    pend_g = len(pend_g_raw) if isinstance(pend_g_raw, (list, tuple, set)) else int(pend_g_raw)
+    pend_f = len(pend_f_raw) if isinstance(pend_f_raw, (list, tuple, set)) else int(pend_f_raw)
+    if pend_g or pend_f:
+        print(
+            f"待确认来源: {pend_g} 个门禁阈值、"
+            f"{pend_f} 项事实仍是模型假设，请向负责人核实后再当作结论引用"
+        )
 
     if state["verdicts"]:
         print("\n[编译结论]")
@@ -505,6 +525,7 @@ def _cmd_commit(args: argparse.Namespace) -> int:
         actor=args.actor,
         reason=args.reason,
         source_ref=args.source_ref,
+        source_kind=args.source_kind,
         as_of_date=cfg.as_of_date,
         compile_embeds=not args.no_compile,
         sync_html_bars=not args.no_sync_html,
@@ -664,7 +685,87 @@ def _cmd_build_html(args: argparse.Namespace) -> int:
     return 0
 
 
+def _print_build_check(res: dict[str, Any]) -> None:
+    tag = {
+        "clean": "无漂移",
+        "manifest_missing": "缺少构建清单",
+        "manifest_corrupt": "构建清单损坏",
+        "facts_db_error": "事实库异常",
+        "upstream_changed_not_rebuilt": "上游已改未重建",
+        "downstream_hand_edited": "下游被手改",
+        "missing_files": "缺少声明文件",
+        "lexicon_violation": "词表禁用词违规",
+    }.get(res.get("classification", ""), res.get("classification", ""))
+    print(f"=== 构建清单哈希锁检查 [{tag}] 耗时 {res.get('durationSec')} 秒 ===")
+    print(f"清单: {res.get('manifestPath')} | 事实库修订号: {res.get('factsRev')}")
+    for line in res.get("errors") or []:
+        print(f"  - {line}")
+    if res.get("ok"):
+        print("结果: 所有上游与下游产物与清单一致。")
+
+
+def _model_label_lexicon_hits(prop: Any, glossary_path: Path | None) -> list[dict[str, Any]]:
+    """Scan user-facing model labels (titles, gate names, slot titles) against the single glossary."""
+    from causal_ssot.lexicon import load_lexicon  # noqa: PLC0415
+
+    lex = load_lexicon(glossary_path)
+    hits: list[dict[str, Any]] = []
+    spec = prop.spec
+    texts: list[tuple[str, str]] = [("model.title", spec.title or "")]
+    for node in spec.nodes:
+        nid = node.node_id
+        texts.append((f"node:{nid}.title", node.title or ""))
+        if node.gate is not None:
+            texts.append((f"gate:{nid}.name", node.gate.name or ""))
+            texts.append((f"gate:{nid}.rationale", getattr(node.gate, "rationale", "") or ""))
+    for fact in spec.facts:
+        fid = fact.fact_id
+        texts.append((f"fact:{fid}.label", fact.label or ""))
+    for slot in spec.document_slots:
+        texts.append((f"slot:{slot.slot_id}.title", slot.title or ""))
+    for where, text in texts:
+        for hit in lex.find_banned(text):
+            hits.append({"where": where, **hit})
+    return hits
+
+
+def _cmd_build(args: argparse.Namespace) -> int:
+    cfg, prop = _load_cfg_and_prop(args)
+    from causal_ssot.build import run_build  # noqa: PLC0415
+
+    if cfg.build is None:
+        raise ValueError("项目配置 .causal-ssot.json 缺少 build 段：请声明 upstream_files / downstream_outputs / steps")
+    res = run_build(prop, html_output=cfg.html_output, glossary_path=cfg.glossary_path)
+    if args.json:
+        _print_json(res)
+        return 0 if res["ok"] else 2
+    status = "成功" if res["ok"] else "失败"
+    print(f"=== causal-ssot build [{status}] ===")
+    for st in res.get("steps") or []:
+        mark = "OK " if st.get("ok") else "ERR"
+        extra = f" — {st.get('error') or st.get('stderrTail') or ''}".rstrip(" —") if not st.get("ok") else ""
+        print(f"  [{mark}] {st['name']} ({st['kind']}, {st['durationSec']} 秒){extra}")
+    if res.get("manifestWritten"):
+        print(f"构建清单: {res['manifestPath']} | 事实库修订号 {res.get('factsRev')} | 上游指纹 {str(res.get('upstreamSha256'))[:12]}…")
+    for line in res.get("errors") or []:
+        print(f"  - {line}")
+    return 0 if res["ok"] else 2
+
+
 def _cmd_check(args: argparse.Namespace) -> int:
+    if getattr(args, "build_only", False):
+        from causal_ssot.build import check_build  # noqa: PLC0415 - fast path, no model load
+
+        cfg_only = load_project_config(args.project, model_override=args.model, db_override=args.db, as_of_override=args.as_of)
+        if cfg_only.build is None:
+            raise ValueError("项目配置 .causal-ssot.json 缺少 build 段，无法做构建清单检查")
+        res = check_build(cfg_only.build, cfg_only.root_dir, glossary_path=cfg_only.glossary_path)
+        if args.json:
+            _print_json(res)
+        else:
+            _print_build_check(res)
+        return 0 if res["ok"] else 2
+
     cfg, prop = _load_cfg_and_prop(args)
     checks: list[dict[str, Any]] = []
     fatal_error = False
@@ -782,7 +883,51 @@ def _cmd_check(args: argparse.Namespace) -> int:
         }
     )
 
-    strict_failed = bool(args.strict and (open_critical or stale_slots or snapshot_issues))
+    # 5. Build manifest hash lock (only when a build section is declared)
+    build_drift = False
+    if cfg.build is not None:
+        from causal_ssot.build import check_build  # noqa: PLC0415
+
+        bres = check_build(cfg.build, cfg.root_dir, glossary_path=cfg.glossary_path)
+        build_drift = not bres["ok"]
+        checks.append(
+            {
+                "name": "build_manifest_drift",
+                "status": "fail" if build_drift else "pass",
+                "classification": bres["classification"],
+                "detail": "; ".join(bres["errors"]) if build_drift else f"clean ({bres['durationSec']} s)",
+            }
+        )
+
+    # 6. Single-glossary scan of user-facing model labels
+    label_hits = _model_label_lexicon_hits(prop, cfg.glossary_path)
+    checks.append(
+        {
+            "name": "lexicon_model_labels",
+            "status": "fail" if label_hits else "pass",
+            "count": len(label_hits),
+            "detail": "; ".join(f"{h['where']} 含禁用词「{h['term']}」→ 请改用「{h['canonical']}」" for h in label_hits[:8])
+            or "no banned glossary aliases in model labels",
+        }
+    )
+
+    # 7. Provenance: thresholds / facts that still rest on unconfirmed model assumptions
+    s_sum = state["summary"]
+    pend_g_raw = s_sum.get("pendingConfirmationGates") or ()
+    pend_f_raw = s_sum.get("pendingConfirmationFacts") or ()
+    pend_g = len(pend_g_raw) if isinstance(pend_g_raw, (list, tuple, set)) else int(pend_g_raw)
+    pend_f = len(pend_f_raw) if isinstance(pend_f_raw, (list, tuple, set)) else int(pend_f_raw)
+    checks.append(
+        {
+            "name": "pending_confirmation",
+            "status": "warn" if (pend_g or pend_f) else "pass",
+            "pendingGates": list(pend_g_raw) if isinstance(pend_g_raw, (list, tuple, set)) else [],
+            "pendingFacts": list(pend_f_raw) if isinstance(pend_f_raw, (list, tuple, set)) else [],
+            "detail": f"{pend_g} 个门禁阈值、{pend_f} 项事实来源为模型假设（待确认），需向用户核实",
+        }
+    )
+
+    strict_failed = bool(args.strict and (open_critical or stale_slots or snapshot_issues or build_drift or label_hits))
     exit_code = 1 if fatal_error else (2 if strict_failed else 0)
 
     report = {
@@ -806,7 +951,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
         tag = chk["status"].upper()
         print(f"  [{tag:4s}] {chk['name']}: {chk['detail']}")
     if exit_code == 2:
-        print("结果: STRICT 门禁未通过（存在未处理 critical 问题、过期人工文档槽位或快照失步）。")
+        print("结果: STRICT 门禁未通过（存在未处理 critical 问题、过期人工文档槽位、快照失步、构建漂移或禁用词）。")
     elif exit_code == 0:
         print("结果: 体检通过。")
     else:
@@ -868,6 +1013,12 @@ def _cmd_verify_ui(args: argparse.Namespace) -> int:
 
             build_workbench_html(prop, cfg.html_output)
         target = cfg.html_output
+    glossary_path: Path | None = Path(args.glossary).resolve() if getattr(args, "glossary", None) else None
+    if glossary_path is None:
+        try:
+            glossary_path = load_project_config(args.project, model_override=args.model).glossary_path
+        except FileNotFoundError:
+            glossary_path = None
 
     viewports = (
         tuple(parse_viewport_spec(v) for v in args.viewports)
@@ -881,6 +1032,7 @@ def _cmd_verify_ui(args: argparse.Namespace) -> int:
         check_interactions=not args.no_interactions,
         check_no_cdn=not args.allow_cdn,
         check_plain_language=not args.allow_jargon,
+        glossary_path=glossary_path,
         expect_text=args.expect_text,
         expect_gate_fail=args.expect_gate_fail,
         expect_gate_pass=args.expect_gate_pass,
@@ -1051,6 +1203,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_commit.add_argument("--actor", default="engineer", help="提交人标识")
     p_commit.add_argument("--reason", default="更新事实库并触发因果级联传播", help="提交原因与审计说明")
     p_commit.add_argument("--source-ref", default=None, help="事实证据来源引用")
+    p_commit.add_argument(
+        "--source-kind",
+        default=None,
+        choices=("user_decision", "spec_doc", "vendor_quote", "physics_identity", "model_assumption"),
+        help="升级或覆盖事实来源类型（例如把模型假设升级为 user_decision 或 vendor_quote）",
+    )
     p_commit.add_argument("--no-compile", action="store_true", help="跳过 Markdown @embed causal: 自动编译")
     p_commit.add_argument("--no-sync-html", action="store_true", help="跳过下游 HTML @sync causal-bar 刷新")
     p_commit.add_argument("--build-html", action="store_true", help="提交后重新生成交互工作台 HTML")
@@ -1079,8 +1237,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     # 8. check
     p_check = sub.add_parser("check", parents=[common_parent], help="执行模型拓扑、外键完整性、快照新鲜度与问题健康体检")
-    p_check.add_argument("--strict", action="store_true", help="存在未处理 critical 问题、过期人工槽位或快照失步时返回退出码 2")
+    p_check.add_argument("--strict", action="store_true", help="存在未处理 critical 问题、过期人工槽位、快照失步、构建漂移或禁用词时返回退出码 2")
+    p_check.add_argument("--build-only", action="store_true", help="只做构建清单哈希锁漂移检查（不加载模型，1 秒内完成）")
     p_check.set_defaults(func=_cmd_check)
+
+    p_build = sub.add_parser("build", parents=[common_parent], help="按拓扑顺序重建全部下游产物并写入构建清单哈希锁")
+    p_build.set_defaults(func=_cmd_build)
 
     # 9. explain
     p_exp = sub.add_parser("explain", parents=[common_parent], help="按问题获取某个节点/事实/规则的完整因果档案（替代通读模型源码）")
@@ -1117,6 +1279,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_vui.add_argument("--no-interactions", action="store_true", help="仅做渲染与溢出检查，跳过点击交互测试")
     p_vui.add_argument("--allow-cdn", action="store_true", help="允许外部 CDN 链接")
     p_vui.add_argument("--allow-jargon", action="store_true", help="跳过隐晦内部缩写词检出")
+    p_vui.add_argument("--glossary", default=None, help="覆盖词表 glossary.json 路径")
     p_vui.add_argument("--expect-text", dest="expect_text", action="append", default=[], help="断言页面可见文本必须包含指定字符串")
     p_vui.add_argument("--expect-gate-fail", dest="expect_gate_fail", action="append", default=[], help="断言指定门禁节点必须亮红灯失败")
     p_vui.add_argument("--expect-gate-pass", dest="expect_gate_pass", action="append", default=[], help="断言指定门禁节点必须亮绿灯通过")

@@ -23,7 +23,8 @@ Use `causal-ssot-mcp` (preferred when mounted) or the `causal-ssot` CLI whenever
 | Acknowledge issue / clear stale slot | `causal_ack` | `causal-ssot ack <issue_id> --note "..."` |
 | Explain a node/fact/rule (instead of reading code) | `causal_explain` | `causal-ssot explain "<id or keyword>" [--factor "..."]` |
 | Tolerance boundary & safe interval of a lever | `causal_sweep` | `causal-ssot sweep <lever> [--value V]` |
-| Health audit / CI gate | — | `causal-ssot check --strict` |
+| Health audit / CI gate | — | `causal-ssot check --strict` / `causal-ssot check --build-only` |
+| Topological rebuild + manifest hash lock | — | `causal-ssot build` |
 | Lossless schema evolution migration | — | `causal-ssot migrate [--dry-run] [--build-html]` |
 | Dual-viewport Playwright UI check | — | `causal-ssot verify-ui [--target URL/FILE]` |
 | Generate interactive HTML workbench | — | `causal-ssot build-html` / `causal-ssot serve --open` |
@@ -58,6 +59,11 @@ Use `causal-ssot-mcp` (preferred when mounted) or the `causal-ssot` CLI whenever
    - When the user doubts a result, pass their concern as `causal_explain(factors=[...])`. If a factor comes back `not_found`, `not_upstream`, or `rule_only`, tell the user plainly that the current conclusion does not account for it instead of defending the model.
    - Never read model source files top-to-bottom. Only when a model change is actually needed, read exactly the `source.file:startLine-endLine` range returned by `causal_explain`.
    - If `causal_status` reports `readOnly`, `causal_commit` / `causal_ack` are rejected; perform writes through the project's own entry point described in `readOnlyNote`.
+
+7. **Programmatic anti-data-drift (Build Lock, Provenance, Single Lexicon)**:
+   - **Rebuild via `causal-ssot build`, never hand-edit generated outputs**: When `.causal-ssot.json` defines a `build` section, run `causal-ssot build` after upstream model/data/fact edits and verify with `causal-ssot check --build-only` (<1 s).
+   - **Never invent unsourced thresholds**: Every `GateSpec` and `FactSpec` must declare `source_kind ∈ {user_decision, spec_doc, vendor_quote, physics_identity, model_assumption}` and a non-empty `source_ref`. Use `floor_limit=None` (`challenge_only=True`) when no floor is defined; any non-None `floor_limit` requires a non-empty `floor_source_ref`. Explicitly flag `model_assumption` items (`待确认`) to the user instead of presenting them as settled requirements.
+   - **Single glossary**: Maintain canonical/banned terms in one `glossary.json` referenced by `.causal-ssot.json` (`"glossary"`), never duplicate banned lists across scripts or tests.
 
 ## Bootstrapping a New Project
 
