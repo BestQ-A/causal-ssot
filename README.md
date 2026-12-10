@@ -82,6 +82,8 @@ Global flags can appear before or after any subcommand: `--project PATH`, `--mod
 | `ack <issue_id>` | Record audit note on an issue; clears `stale_flag` and resolves when acknowledging `stale_conclusion::*` |
 | `issues` | Filter issues (`--severity`, `--type`, `--status`) with CI exit codes (`--fail-on-critical`, `--fail-on-high` -> exit `2`) |
 | `build-html` | Generate standalone zero-CDN dual-mode (`file://` + HTTP) interactive HTML workbench (`--output PATH`) |
+| `explain <query>` | Question-driven causal dossier for a node/fact/rule (id or keyword): inputs, upstream levers ranked by sensitivity, downstream gates, related issues, equation `file:line`; `--factor` flags unmodeled factors |
+| `sweep <lever>` | Tolerance boundary scan: where each gate flips, safe interval, and compensations for `--value` probes |
 | `migrate` | Losslessly migrate an existing SQLite DB when `ModelSpec` adds/removes nodes, gates, facts, or slots (`--dry-run`, `--prune-removed`, `--build-html`) |
 | `verify-ui` | Headless Playwright dual-viewport (`1440x900` & `390x844`) verifier with `--no-proxy-server`, zero-overflow/console checks, and gate/text assertions |
 | `check` | Health audit: DAG acyclicity, SQLite `PRAGMA foreign_key_check`, JSON snapshot freshness, open critical issues, stale slots (`--strict` -> exit `2`) |
@@ -91,13 +93,19 @@ Global flags can appear before or after any subcommand: `--project PATH`, `--mod
 
 ## MCP Tools (`causal-ssot-mcp`)
 
-Pure-stdlib JSON-RPC 2.0 stdio server supporting both `Content-Length` and newline-delimited framing, exposing **5 lean tools**:
+Pure-stdlib JSON-RPC 2.0 stdio server supporting both `Content-Length` and newline-delimited framing, exposing **7 lean tools**:
 
 1. `causal_status` — compact snapshot (`rev`, summary, gates, verdicts, top 8 active issues, stale slots)
 2. `causal_simulate` — strict zero-disk-write dry-run (always call before `causal_commit`)
 3. `causal_commit` — atomic SQLite commit + snapshot export + doc sync receipt
 4. `causal_issues` — filtered issues with causal chains, margins, counterfactual fixes, and impacted docs
 5. `causal_ack` — acknowledge issue and clear stale `human_guarded` doc slots
+6. `causal_explain` — return exactly the causal context a question needs (call instead of reading model source code)
+7. `causal_sweep` — answer "will value V still pass / how far can X be relaxed"
+
+## Wrapping an Existing Engine (Read-Only Query Layer)
+
+Projects that already have their own causal engine and fact store can expose it through causal-ssot without re-implementing anything: set `external_evaluator`, `issue_detectors`, `gate_fix_suggester`, and `builtin_gate_issues=False` on the `ModelSpec`, and mark the project `"read_only": {"enabled": true, "note": "<how to write>"}` in `.causal-ssot.json`. `explain` / `sweep` / `simulate` / `status` then work against the live engine, while `commit` / `ack` / `migrate` / `init` are rejected.
 
 ---
 
