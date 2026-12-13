@@ -1127,6 +1127,40 @@ def _cmd_explain(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_feasibility(args: argparse.Namespace) -> int:
+    from causal_ssot.feasibility import feasibility
+
+    _, prop = _load_cfg_and_prop(args)
+    domain = None
+    if args.integers:
+        key, lo, hi = args.integers
+        domain = (key, int(lo), int(hi))
+    res = feasibility(prop, fixed=_parse_patch(args.set_items, None), integers=domain, max_evals=args.max_evals)
+    if args.json:
+        _print_json(res)
+    else:
+        print(f"{res['status']}  {res['evaluated']}/{res['total']}  {res['domain']}")
+        if res["hypotheticalInputs"]:
+            print("本次假设输入", res["hypotheticalInputs"])
+        if any(res["pendingConfirmation"].values()):
+            print("注意：包含待确认的模型假设，结论仅适用于当前模型。")
+        if res["witness"]:
+            print("可行示例", res["witness"])
+        elif res["conflict"]:
+            print("仅在上述有限范围内无解。不可再删减的冲突门禁", res["conflict"]["gates"])
+            for gate in res["conflict"]["gates"]:
+                req = res["conflict"]["requirements"][gate]
+                print(f"  {gate}  {req['name']}  {req['comparator']} {req['limit']} {req['unit']}")
+                if "gateIntervals" in res:
+                    print(f"  {gate} 通过区间", res["gateIntervals"][gate])
+                print(f"  去掉 {gate} 后满足冲突组其余门禁的示例", res["conflict"]["witnessWithoutGate"][gate])
+        else:
+            print("已用完计算预算，尚未找到可行解，不能判定无解。")
+        if "feasibleIntervals" in res:
+            print("全部门禁同时通过的整数区间", res["feasibleIntervals"])
+    return 0
+
+
 def _cmd_sweep(args: argparse.Namespace) -> int:
     from causal_ssot.query import sweep
 
@@ -1274,6 +1308,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_swp.add_argument("--value", dest="values", action="append", default=[], help="探测值（可重复，如供应商报的公差）")
     p_swp.add_argument("--points", type=int, default=17, help="数值参数的扫描点数")
     p_swp.set_defaults(func=_cmd_sweep)
+
+    p_feas = sub.add_parser("feasibility", parents=[common_parent], help="检查有限干预空间的可行性与冲突门禁")
+    p_feas.add_argument("--integers", nargs=3, metavar=("LEVER", "LOW", "HIGH"), help="替代 repair_space，逐个检查闭区间内的整数")
+    p_feas.add_argument("--set", dest="set_items", action="append", default=[], help="仅本次固定事实值 KEY=VALUE")
+    p_feas.add_argument("--max-evals", type=int, default=2000)
+    p_feas.set_defaults(func=_cmd_feasibility)
 
     # 11. migrate
     p_mig = sub.add_parser("migrate", parents=[common_parent], help="模型新增节点/门禁/事实后无损原地迁移现有 SQLite 事实库")

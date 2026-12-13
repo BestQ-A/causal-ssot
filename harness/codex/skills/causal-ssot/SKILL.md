@@ -22,6 +22,7 @@ Use `causal-ssot-mcp` (preferred when mounted) or the `causal-ssot` CLI whenever
 | Query active/open causal issues | `causal_issues` | `causal-ssot issues --status active` |
 | Acknowledge issue / clear stale slot | `causal_ack` | `causal-ssot ack <issue_id> --note "..."` |
 | Explain a node/fact/rule (instead of reading code) | `causal_explain` | `causal-ssot explain "<id or keyword>" [--factor "..."]` |
+| Finite feasibility and conflict witnesses | `causal_feasibility` | `causal-ssot feasibility --json` |
 | Tolerance boundary & safe interval of a lever | `causal_sweep` | `causal-ssot sweep <lever> [--value V]` |
 | Health audit / CI gate | — | `causal-ssot check --strict` / `causal-ssot check --build-only` |
 | Topological rebuild + manifest hash lock | — | `causal-ssot build` |
@@ -56,6 +57,7 @@ Use `causal-ssot-mcp` (preferred when mounted) or the `causal-ssot` CLI whenever
    - Promote any one-off first-principles math check directly into `tests/` once validated.
 
 6. **Query the model before reading its code**:
+   - For feasibility, report the fixed assumptions and domain with evaluated/total counts. Only `infeasible_in_domain` certifies an empty finite set. `unknown` means insufficient coverage. A witness is not an optimum. Dropping a gate to explain a conflict is not a repair.
    - For "how is X computed / what drives X / why is this gate green / will the supplier's value V pass", call `causal_explain` -> `causal_sweep` -> `causal_simulate` in that order.
    - When the user doubts a result, pass their concern as `causal_explain(factors=[...])`. If a factor comes back `not_found`, `not_upstream`, or `rule_only`, tell the user plainly that the current conclusion does not account for it instead of defending the model.
    - Never read model source files top-to-bottom. Only when a model change is actually needed, read exactly the `source.file:startLine-endLine` range returned by `causal_explain`.
