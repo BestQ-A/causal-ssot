@@ -130,6 +130,42 @@ Pure-stdlib JSON-RPC 2.0 stdio server supporting both `Content-Length` and newli
 }
 ```
 
+## Wiring observations to equations
+
+`linked_nodes` tracks relevance for rules and documents. To supply a measured value to a
+calculation, give a fact a `bound_lever_id` pointing at an exogenous node. For example,
+in a model with inputs `deadline` and `measured`, use this fact and a margin gate with
+parents `["deadline", "measured"]`, matching edges and expression `deadline - measured`.
+
+```json
+{
+  "fact_id": "obs.duration",
+  "category": "telemetry",
+  "label": "Duration",
+  "default": 63.0,
+  "value_type": "float",
+  "unit": "s",
+  "source_kind": "model_assumption",
+  "source_ref": "Illustrative fixture",
+  "bound_lever_id": "measured",
+  "linked_nodes": ["margin"]
+}
+```
+
+The explicit fact replaces the implicit SQLite writer. Patch `obs.duration` via the fact
+API. The DAG uses `measured`. Existing projects should review `migrate --dry-run` and
+run `migrate` before simulating. The explicit value wins. Retired values are kept
+unbound unless pruned. Compare differing historical values before migrating.
+
+Run `check --strict` in CI. Its `fact_bindings` check exits 2 for stale input ownership,
+bound facts with no path to a linked target, or numeric `telemetry` linked only as
+metadata. Other categories may link unbound facts for review. Status and simulation
+also return `bindingWarnings` separately from numerical gate results.
+The check traces variable references in declarative expressions and declared parents
+for Python or external evaluators. A path cannot prove sensitivity or causal validity.
+Confirm behavior with interventions. For a 90 s deadline, changing the fixture to
+85 s should reduce the margin from 27 s to 5 s and fail a 20 s minimum.
+
 ## Wrapping an Existing Engine (Read-Only Query Layer)
 
 Projects that already have their own causal engine and fact store can expose it through causal-ssot without re-implementing anything: set `external_evaluator`, `issue_detectors`, `gate_fix_suggester`, and `builtin_gate_issues=False` on the `ModelSpec`, and mark the project `"read_only": {"enabled": true, "note": "<how to write>"}` in `.causal-ssot.json`. `explain` / `sweep` / `simulate` / `status` then work against the live engine, while `commit` / `ack` / `migrate` / `init` are rejected.

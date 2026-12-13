@@ -21,6 +21,7 @@ import re
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from causal_ssot.bindings import equation_inputs
 from causal_ssot.propagator import CausalPropagator
 
 _TOKEN_SPLIT = re.compile(r"[\s,，;；/|、]+")
@@ -271,7 +272,7 @@ def _related_slots(prop: CausalPropagator, state: Mapping[str, Any], ident: str)
 def _check_factors(prop: CausalPropagator, nid: str, factors: Sequence[str]) -> list[dict[str, Any]]:
     """Modeling-gap check: is each user-mentioned factor actually upstream of `nid`?"""
     model = prop.model
-    upstream = model.compute_ancestors(nid) | {nid}
+    upstream = equation_inputs(model, nid)
     fact_by_id = {f.fact_id: f for f in prop.spec.facts}
     out: list[dict[str, Any]] = []
     for factor in factors:
@@ -281,6 +282,11 @@ def _check_factors(prop: CausalPropagator, nid: str, factors: Sequence[str]) -> 
         node_cands = [c for c in cands if c["kind"] == "node"]
         fact_cands = [c for c in cands if c["kind"] == "fact"]
         modeled = [c for c in node_cands if c["id"] in upstream]
+        for candidate in fact_cands:
+            lever = fact_by_id[candidate["id"]].bound_lever_id
+            if lever in upstream:
+                modeled.append({**candidate, "lever": lever})
+        modeled.sort(key=lambda c: -c["score"])
         if modeled:
             best = modeled[0]
             out.append(
@@ -288,7 +294,7 @@ def _check_factors(prop: CausalPropagator, nid: str, factors: Sequence[str]) -> 
                     "factor": factor,
                     "status": "modeled",
                     "matched": {"id": best["id"], "title": best["title"]},
-                    "chain": _chain(prop, best["id"], nid),
+                    "chain": _chain(prop, best.get("lever", best["id"]), nid),
                     "message": f"已建模：「{best['title']}」位于本节点上游，会影响计算结果。",
                 }
             )
@@ -497,6 +503,7 @@ def _explain_fact(prop: CausalPropagator, state: Mapping[str, Any], fid: str) ->
     fact = state["facts"].get(fid, {})
     spec_fact = next((f for f in prop.spec.facts if f.fact_id == fid), None)
     linked = list(spec_fact.linked_nodes) if spec_fact else []
+    lever = fact.get("bound_lever_id")
     return {
         "kind": "fact",
         "id": fid,
@@ -516,7 +523,11 @@ def _explain_fact(prop: CausalPropagator, state: Mapping[str, Any], fid: str) ->
             "needs_confirmation": bool(fact.get("needs_confirmation")),
             **({"confirmation_label": "待确认"} if fact.get("needs_confirmation") else {}),
         },
-        "causalNote": "业务事实不直接进入计算方程，而是通过下列规则影响问题判定，并通过关联节点驱动文档过时检测。",
+        "boundLeverId": lever,
+        "causalNote": (
+            f"该事实为计算输入 {lever} 提供数值。" if lever else
+            "业务事实不直接进入计算方程，而是通过下列规则影响问题判定，并通过关联节点驱动文档过时检测。"
+        ),
         "linkedNodes": [{"id": n, "title": prop.model.nodes[n].title} for n in linked if n in prop.model.nodes],
         "relatedRules": _related_rules(prop, fid),
         "relatedIssues": _related_issues(state, fid),
@@ -599,6 +610,9 @@ def _resolve_lever(prop: CausalPropagator, lever: str) -> str:
     model = prop.model
     if lever in model.nodes and model.nodes[lever].role == "exogenous":
         return lever
+    for fact in prop.spec.facts:
+        if fact.fact_id == lever and fact.bound_lever_id:
+            return fact.bound_lever_id
     for c in resolve_query(prop, lever, limit=10):
         if c["kind"] == "node" and model.nodes[c["id"]].role == "exogenous":
             return c["id"]

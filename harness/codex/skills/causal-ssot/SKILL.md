@@ -33,6 +33,7 @@ Use `causal-ssot-mcp` (preferred when mounted) or the `causal-ssot` CLI whenever
 
 1. **Always simulate before committing**:
    - Call `causal_simulate` (or `causal-ssot simulate`) before every `causal_commit`.
+   - Inspect `bindingWarnings` before relying on a green verdict. `linked_nodes` is metadata. Bind measured inputs via `bound_lever_id`, check the equation path and verify a dry run. A model intervention alone does not identify an effect from observational data.
    - Never persist a parameter or fact patch without inspecting `impactedNodes`, `collateralViolations`, `newlyOpenedIssues`, `verdictsDiff`, and `staleDocSlots`.
 
 2. **Escalate immediately on collateral violations**:

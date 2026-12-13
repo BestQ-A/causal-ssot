@@ -58,10 +58,10 @@ def _build_precomputed_fixes(
         mapped: dict[str, Any] = {}
         for k, v in raw_patch.items():
             key_str = str(k)
-            if key_str in facts_map:
-                fid = key_str
-            elif key_str in lever_to_fact:
+            if key_str in lever_to_fact:
                 fid = lever_to_fact[key_str]
+            elif key_str in facts_map:
+                fid = key_str
             else:
                 return
             try:
@@ -3406,7 +3406,7 @@ __BUILD_INFO_SCRIPT__
               const sign = d > 0 ? "+" : "";
               return '<span class="badge badge-neutral">' + escapeHtml((mn ? mn.title : m) + " " + sign + formatNumber(d) + (mn && mn.unit ? " " + mn.unit : "")) + '</span>';
             }).filter(Boolean).join(" ");
-            const canTry = baselineState.facts && Object.prototype.hasOwnProperty.call(baselineState.facts, r.lever);
+            const canTry = Object.values(baselineState.facts || {}).some(f => f.bound_lever_id === r.lever);
             return (
               '<div class="tornado-row">' +
                 '<div class="tornado-row-top">' +
@@ -3546,7 +3546,7 @@ __BUILD_INFO_SCRIPT__
     });
     const mappedPatch = {};
     Object.keys(patch || {}).forEach(function (k) {
-      const fid = Object.prototype.hasOwnProperty.call(facts, k) ? k : leverToFact[k];
+      const fid = leverToFact[k] || (Object.prototype.hasOwnProperty.call(facts, k) ? k : null);
       if (fid && facts[fid]) {
         const val = coerceFormValue(patch[k], facts[fid].value_type);
         stagedDraft[fid] = val;

@@ -28,6 +28,7 @@ description: >-
 ## 7 条不可违反的硬规则
 
 1. **先预演，再提交（Simulate Before Commit）**
+   - 先检查 `bindingWarnings`。观测值必须通过 `bound_lever_id` 绑定外生输入，`linked_nodes` 仅提供关联。发现告警先核对方程和迁移状态，不能用门禁通过来证明证据已生效。预演只说明给定模型下的结果，不能据此断言观测数据已识别因果效应。
    - 严禁跳过 `causal_simulate` 直接调用 `causal_commit`。
    - 即使是看似微小的单参数微调，也必须先零落盘预演，确认上下游受影响节点、门禁余量与潜在副作用。
 
