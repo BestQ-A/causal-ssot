@@ -156,3 +156,13 @@ def foreign_numbers(wording: Mapping[str, str], gate: Mapping[str, Any]) -> list
             if not any(math.isclose(num, a, rel_tol=1e-9, abs_tol=1e-12) for a in allowed):
                 bad.append(num)
     return bad
+
+
+def repair_warning(fix: Mapping[str, Any]) -> str:
+    """Keep partial and unverified repairs distinguishable from verified ones."""
+    remaining = fix.get("remaining_failed_gates") or []
+    passed = fix.get("all_gates_passed", fix.get("after_all_gates_passed"))
+    if remaining or passed is False:
+        detail = "、".join(remaining) or "其他门禁"
+        return f"【局部修复，仍未通过：{detail}】"
+    return "" if passed is True else "【未验证全部门禁】"

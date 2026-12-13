@@ -503,11 +503,19 @@ class ModelSpec:
                     raise ValueError(f"Missing EdgeSpec for parent link {p!r} -> {n.node_id!r}")
 
         fact_ids = {n.node_id for n in self.nodes if n.role == "exogenous"}
+        owners: dict[str, str] = {}
         for f in self.facts:
             if f.fact_id in fact_ids:
                 raise ValueError(f"Duplicate fact_id (collides with exogenous node or another fact): {f.fact_id!r}")
-            if f.bound_lever_id is not None and f.bound_lever_id not in node_ids:
-                raise ValueError(f"Fact {f.fact_id!r} references unknown bound_lever_id {f.bound_lever_id!r}")
+            lever = f.bound_lever_id
+            if lever is not None:
+                if lever not in node_ids:
+                    raise ValueError(f"Fact {f.fact_id!r} references unknown bound_lever_id {lever!r}")
+                if node_map[lever].role != "exogenous":
+                    raise ValueError(f"Fact {f.fact_id!r} must bind an exogenous input, got {lever!r}")
+                if lever in owners:
+                    raise ValueError(f"Multiple facts bound to {lever!r}: {owners[lever]!r}, {f.fact_id!r}")
+                owners[lever] = f.fact_id
             if f.source_kind not in VALID_SOURCE_KINDS:
                 raise ValueError(
                     f"Fact {f.fact_id!r} has invalid source_kind={f.source_kind!r}; expected one of {VALID_SOURCE_KINDS} "

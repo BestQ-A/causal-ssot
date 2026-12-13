@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 from typing import Any, Mapping, Sequence
 
-from causal_ssot.gate_text import format_gate_status
+from causal_ssot.gate_text import format_gate_status, repair_warning
 
 _EMBED_RE = re.compile(
     r"(<!--\s*@embed\s+causal:([A-Za-z0-9_.:-]+)\s*-->)(.*?)(<!--\s*@endembed\s*-->)",
@@ -212,7 +212,7 @@ def render_causal_alert_bar_html(
         fixes = iss.get("counterfactual_fixes") or []
         fix_text = ""
         if fixes and isinstance(fixes[0], dict):
-            fix_text = str(fixes[0].get("label", "")).strip()
+            fix_text = repair_warning(fixes[0]) + str(fixes[0].get("label", "")).strip()
         if not fix_text:
             fix_text = str(iss.get("threshold_desc", "")).strip() or "核对事实库并重跑校核"
         issue_items.append(

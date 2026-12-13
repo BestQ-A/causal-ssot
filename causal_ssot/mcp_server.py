@@ -22,6 +22,9 @@ def _compact_issue(iss: dict[str, Any]) -> dict[str, Any]:
             entry["rationale"] = fx["rationale"]
         if "after_all_gates_passed" in fx:
             entry["after_all_gates_passed"] = fx["after_all_gates_passed"]
+        for key in ("all_gates_passed", "remaining_failed_gates"):
+            if key in fx:
+                entry[key] = fx[key]
         if "after_value" in fx:
             entry["after_value"] = fx["after_value"]
         fixes.append(entry)
@@ -101,6 +104,7 @@ def tool_causal_status(
         "readOnly": prop.read_only,
         **({"readOnlyNote": prop.read_only_note} if prop.read_only and prop.read_only_note else {}),
         "summary": state["summary"],
+        "bindingWarnings": prop.binding_warnings(state["facts"]),
         "pendingConfirmation": {
             "gates": pending_gates,
             "facts": pending_facts,
@@ -145,6 +149,7 @@ def tool_causal_simulate(
     return {
         "mode": "simulate",
         "changedFacts": res["changedFacts"],
+        "bindingWarnings": res["bindingWarnings"],
         "impactedNodeCount": len(res["impactedNodes"]),
         "impactedNodes": res["impactedNodes"][:20],
         "collateralViolations": res["collateralViolations"],
@@ -193,6 +198,7 @@ def tool_causal_commit(
     return {
         "rev": res["rev"],
         "summary": res["summary"],
+        "bindingWarnings": res["bindingWarnings"],
         "collateralViolations": res["collateralViolations"],
         "newlyOpenedIssues": [_compact_issue(i) for i in res["newlyOpenedIssues"]],
         "newlyResolvedIssues": [

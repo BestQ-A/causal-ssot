@@ -11,6 +11,7 @@ import sys
 from typing import Any
 
 from causal_ssot import __version__
+from causal_ssot.gate_text import repair_warning
 from causal_ssot.loader import MANIFEST_FILENAME, ProjectConfig, load_project_config, load_propagator
 from causal_ssot.store import connect_sqlite, verify_foreign_keys, write_json_atomic
 
@@ -309,13 +310,13 @@ def _format_top_fix(issue: dict[str, Any]) -> str:
     fixes = issue.get("counterfactual_fixes") or []
     if not fixes:
         return ""
-    top = fixes[0]
+    top = next((fix for fix in fixes if not repair_warning(fix)), fixes[0])
     label = top.get("label") or ""
     patch = top.get("patch") or {}
     if label and patch:
         patch_str = ", ".join(f"{k}={v}" for k, v in patch.items())
-        return f"{label} ({patch_str})"
-    return label or str(patch)
+        label = f"{label} ({patch_str})"
+    return repair_warning(top) + (label or str(patch))
 
 
 def _cmd_init(args: argparse.Namespace) -> int:
@@ -386,6 +387,7 @@ def _cmd_status(args: argparse.Namespace) -> int:
     state = prop.read_state(auto_init=False)
     if args.json:
         out = dict(state)
+        out["bindingWarnings"] = prop.binding_warnings(state["facts"])
         out["dbInitialized"] = db_exists
         out["dbPath"] = str(prop.db_path)
         _print_json(out)
@@ -402,6 +404,8 @@ def _cmd_status(args: argparse.Namespace) -> int:
         f"问题: 活跃 {s['activeIssueCount']}（未处理 {s['openIssueCount']}） | "
         f"待复核人工文档槽位: {s['staleDocSlotCount']}"
     )
+    for warning in prop.binding_warnings(state["facts"]):
+        print(f"[WARN] {warning}")
     pend_g_raw = s.get("pendingConfirmationGates") or ()
     pend_f_raw = s.get("pendingConfirmationFacts") or ()
     pend_g = len(pend_g_raw) if isinstance(pend_g_raw, (list, tuple, set)) else int(pend_g_raw)
@@ -427,7 +431,7 @@ def _cmd_status(args: argparse.Namespace) -> int:
         print("\n[活跃问题（前 8 项）]")
         for iss in state["activeIssues"][:8]:
             fix_hint = _format_top_fix(iss)
-            fix_str = f" | 建议修复: {fix_hint}" if fix_hint else ""
+            fix_str = f" | 候选修复: {fix_hint}" if fix_hint else ""
             print(
                 f"  - [{iss['severity'].upper()}/{iss['status']}] {iss['issue_id']}: "
                 f"{iss['title']} ({iss.get('margin_desc') or iss.get('threshold_desc') or ''}){fix_str}"
@@ -448,6 +452,8 @@ def _cmd_simulate(args: argparse.Namespace) -> int:
         f"=== 因果预演（零落盘 Simulate）| 模型: {res['modelId']} | "
         f"基于 rev {res['baseRev']} | 全部门禁通过: {'是' if res['allGatesPassed'] else '否'} ==="
     )
+    for warning in res["bindingWarnings"]:
+        print(f"[WARN] {warning}")
     if args.reason:
         print(f"原因: {args.reason}")
 
@@ -495,7 +501,7 @@ def _cmd_simulate(args: argparse.Namespace) -> int:
             if iss.get("margin_desc"):
                 print(f"      余量/偏差: {iss['margin_desc']}")
             if fix_hint:
-                print(f"      首选反事实修复: {fix_hint}")
+                print(f"      反事实候选: {fix_hint}")
 
     if res["newlyResolvedIssues"]:
         print(f"\n[预计消解问题] ({len(res['newlyResolvedIssues'])} 项)")
@@ -541,6 +547,8 @@ def _cmd_commit(args: argparse.Namespace) -> int:
         _print_json(res)
         return 0
 
+    for warning in res["bindingWarnings"]:
+        print(f"[WARN] {warning}")
     s = res["summary"]
     print(
         f"[Causal SSOT] 提交成功 rev {res['rev']} | 事实变更 {len(res['changedFacts'])} 项 | "
@@ -666,7 +674,7 @@ def _cmd_issues(args: argparse.Namespace) -> int:
         if iss.get("margin_desc") or iss.get("threshold_desc"):
             print(f"    阈值/余量: {iss.get('margin_desc') or iss.get('threshold_desc')}")
         if fix_hint:
-            print(f"    建议修复: {fix_hint}")
+            print(f"    候选修复: {fix_hint}")
         if iss.get("ack_note"):
             print(f"    确认备注: {iss['ack_note']}")
     return exit_code
@@ -812,6 +820,14 @@ def _cmd_check(args: argparse.Namespace) -> int:
     state = prop.read_state(auto_init=False)
     current_rev = state["rev"]
 
+    binding_warnings = prop.binding_warnings(state["facts"])
+    checks.append({
+        "name": "fact_bindings",
+        "status": "warn" if binding_warnings else "pass",
+        "detail": "; ".join(binding_warnings) or "Fact input bindings consistent",
+        "warnings": binding_warnings,
+    })
+
     # 3. JSON snapshot freshness
     snapshot_issues: list[str] = []
     if db_exists:
@@ -927,7 +943,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
         }
     )
 
-    strict_failed = bool(args.strict and (open_critical or stale_slots or snapshot_issues or build_drift or label_hits))
+    strict_failed = bool(args.strict and (open_critical or stale_slots or snapshot_issues or build_drift or label_hits or binding_warnings))
     exit_code = 1 if fatal_error else (2 if strict_failed else 0)
 
     report = {
@@ -951,7 +967,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
         tag = chk["status"].upper()
         print(f"  [{tag:4s}] {chk['name']}: {chk['detail']}")
     if exit_code == 2:
-        print("结果: STRICT 门禁未通过（存在未处理 critical 问题、过期人工文档槽位、快照失步、构建漂移或禁用词）。")
+        print("结果: STRICT 门禁未通过（存在未处理 critical 问题、过期人工文档槽位、快照失步、构建漂移、事实绑定异常或禁用词）。")
     elif exit_code == 0:
         print("结果: 体检通过。")
     else:
@@ -1237,7 +1253,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # 8. check
     p_check = sub.add_parser("check", parents=[common_parent], help="执行模型拓扑、外键完整性、快照新鲜度与问题健康体检")
-    p_check.add_argument("--strict", action="store_true", help="存在未处理 critical 问题、过期人工槽位、快照失步、构建漂移或禁用词时返回退出码 2")
+    p_check.add_argument("--strict", action="store_true", help="存在未处理 critical 问题、过期人工槽位、快照失步、构建漂移、事实绑定异常或禁用词时返回退出码 2")
     p_check.add_argument("--build-only", action="store_true", help="只做构建清单哈希锁漂移检查（不加载模型，1 秒内完成）")
     p_check.set_defaults(func=_cmd_check)
 

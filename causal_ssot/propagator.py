@@ -10,6 +10,7 @@ from pathlib import Path
 import sqlite3
 from typing import Any, Callable, Mapping, Sequence
 
+from causal_ssot.bindings import audit_bindings
 from causal_ssot.compilers import compile_markdown_causal_embeds, sync_html_causal_bars
 from causal_ssot.dag_engine import StructuralCausalModel
 from causal_ssot.gate_text import format_gate_status
@@ -198,9 +199,11 @@ class CausalPropagator:
         now = now_iso()
         rows: list[dict[str, Any]] = []
         source_ref = self.spec.source_path or f"model:{self.spec.model_id}"
+        # An explicit fact owns its input. Never seed a second writer under the node ID.
+        bound = {f.bound_lever_id for f in self.spec.facts}
         for nid in self.model.topo_order:
             node = self.model.nodes[nid]
-            if node.role != "exogenous":
+            if node.role != "exogenous" or nid in bound:
                 continue
             rows.append(
                 {
@@ -240,6 +243,10 @@ class CausalPropagator:
         for r in rows:
             r["needs_confirmation"] = r["source_kind"] == "model_assumption"
         return rows
+
+    def binding_warnings(self, facts: Mapping[str, Mapping[str, Any]]) -> list[str]:
+        """Compare recorded inputs with the actual computational paths in this model."""
+        return audit_bindings(self.model, facts)
 
     def _impacted_docs_for_nodes(self, nodes: set[str]) -> list[dict[str, str]]:
         out: list[dict[str, str]] = []
@@ -1228,6 +1235,19 @@ class CausalPropagator:
         if unknown:
             raise ValueError(f"Unknown fact_id(s): {unknown}")
 
+        # A pre-migration database may contain both the implicit input and an explicit
+        # observation. Never let SQLite iteration order decide which value wins.
+        owners: dict[str, str] = {}
+        for fid, row in before_facts.items():
+            lever = row.get("bound_lever_id")
+            if lever:
+                if lever in owners:
+                    raise ValueError(f"Competing stored facts for {lever!r}: {owners[lever]}, {fid}; run migrate")
+                owners[lever] = fid
+        for fact in self.spec.facts:
+            if fact.bound_lever_id and owners.get(fact.bound_lever_id) != fact.fact_id:
+                raise ValueError(f"Stored binding for {fact.fact_id!r} is out of date; run migrate")
+
         changed_facts: list[dict[str, Any]] = []
         for fid, raw_val in patch.items():
             fmeta = after_facts[fid]
@@ -1244,6 +1264,7 @@ class CausalPropagator:
                 )
                 fmeta["value"] = coerced
 
+        warnings = self.binding_warnings(before_facts)
         before_do = {f["bound_lever_id"]: f["value"] for f in before_facts.values() if f.get("bound_lever_id")}
         after_do = {f["bound_lever_id"]: f["value"] for f in after_facts.values() if f.get("bound_lever_id")}
         cmp_res = self.model.compare_interventions(before_do, after_do)
@@ -1375,6 +1396,7 @@ class CausalPropagator:
         return {
             "as_of_date": eff_date,
             "before_rev": state["rev"],
+            "binding_warnings": warnings,
             "changed_facts": changed_facts,
             "after_facts": after_facts,
             "before_eval": before_eval,
@@ -1405,6 +1427,7 @@ class CausalPropagator:
         return {
             "ok": True,
             "mode": "simulate",
+            "bindingWarnings": prep["binding_warnings"],
             "modelId": self.spec.model_id,
             "reason": reason,
             "asOfDate": prep["as_of_date"],
@@ -1572,6 +1595,7 @@ class CausalPropagator:
             "reason": reason,
             "changedFacts": prep["changed_facts"],
             "impactedNodes": prep["impacted_nodes"],
+            "bindingWarnings": prep["binding_warnings"],
             "collateralViolations": prep["comparison"]["collateral_violations"],
             "newlyClosedGates": prep["comparison"]["newly_closed_gates"],
             "verdictsDiff": prep["verdicts_diff"],
@@ -1861,6 +1885,9 @@ class CausalPropagator:
                         row["source_kind"],
                     ),
                 )
+            # Preserve historical values without letting retired rows override a new binding.
+            for rfid in removed_facts:
+                conn.execute("UPDATE facts SET bound_lever_id = NULL WHERE fact_id = ?", (rfid,))
             if prune_removed:
                 for rfid in removed_facts:
                     conn.execute("DELETE FROM facts WHERE fact_id = ?", (rfid,))
