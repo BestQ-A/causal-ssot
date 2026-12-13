@@ -9,6 +9,7 @@ from pathlib import Path
 import sys
 from typing import Any
 
+from causal_ssot.gate_text import repair_warning
 from causal_ssot.loader import discover_manifest, load_propagator
 
 MAX_ALERT_CHARS = 1200
@@ -81,7 +82,7 @@ def _build_alert_text(
             detail = iss.get("margin_desc") or iss.get("threshold_desc") or ""
             detail_part = f"（{detail}）" if detail else ""
             fixes = iss.get("counterfactual_fixes") or []
-            fix_part = f"；建议修复：{fixes[0].get('label', '')}" if fixes and fixes[0].get("label") else ""
+            fix_part = f"；候选修复：{repair_warning(fixes[0])}{fixes[0].get('label', '')}" if fixes and fixes[0].get("label") else ""
             lines.append(f"{idx}. [{sev}] {iss['title']}{detail_part}{fix_part}")
 
     if stale_slots:

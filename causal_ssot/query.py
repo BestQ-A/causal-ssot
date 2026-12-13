@@ -245,7 +245,10 @@ def _related_issues(state: Mapping[str, Any], ident: str, *, limit: int = 6) -> 
                     "status": iss.get("status"),
                     "title": iss.get("title"),
                     "margin_desc": iss.get("margin_desc"),
-                    "topFix": ({"label": fixes[0].get("label"), "patch": fixes[0].get("patch")} if fixes else None),
+                    "topFix": ({
+                        key: fixes[0].get(key)
+                        for key in ("label", "patch", "all_gates_passed", "remaining_failed_gates")
+                    } if fixes else None),
                 }
             )
     return out[:limit]

@@ -11,6 +11,7 @@ import sys
 from typing import Any
 
 from causal_ssot import __version__
+from causal_ssot.gate_text import repair_warning
 from causal_ssot.loader import MANIFEST_FILENAME, ProjectConfig, load_project_config, load_propagator
 from causal_ssot.store import connect_sqlite, verify_foreign_keys, write_json_atomic
 
@@ -309,13 +310,13 @@ def _format_top_fix(issue: dict[str, Any]) -> str:
     fixes = issue.get("counterfactual_fixes") or []
     if not fixes:
         return ""
-    top = fixes[0]
+    top = next((fix for fix in fixes if not repair_warning(fix)), fixes[0])
     label = top.get("label") or ""
     patch = top.get("patch") or {}
     if label and patch:
         patch_str = ", ".join(f"{k}={v}" for k, v in patch.items())
-        return f"{label} ({patch_str})"
-    return label or str(patch)
+        label = f"{label} ({patch_str})"
+    return repair_warning(top) + (label or str(patch))
 
 
 def _cmd_init(args: argparse.Namespace) -> int:
@@ -430,7 +431,7 @@ def _cmd_status(args: argparse.Namespace) -> int:
         print("\n[活跃问题（前 8 项）]")
         for iss in state["activeIssues"][:8]:
             fix_hint = _format_top_fix(iss)
-            fix_str = f" | 建议修复: {fix_hint}" if fix_hint else ""
+            fix_str = f" | 候选修复: {fix_hint}" if fix_hint else ""
             print(
                 f"  - [{iss['severity'].upper()}/{iss['status']}] {iss['issue_id']}: "
                 f"{iss['title']} ({iss.get('margin_desc') or iss.get('threshold_desc') or ''}){fix_str}"
@@ -500,7 +501,7 @@ def _cmd_simulate(args: argparse.Namespace) -> int:
             if iss.get("margin_desc"):
                 print(f"      余量/偏差: {iss['margin_desc']}")
             if fix_hint:
-                print(f"      首选反事实修复: {fix_hint}")
+                print(f"      反事实候选: {fix_hint}")
 
     if res["newlyResolvedIssues"]:
         print(f"\n[预计消解问题] ({len(res['newlyResolvedIssues'])} 项)")
@@ -673,7 +674,7 @@ def _cmd_issues(args: argparse.Namespace) -> int:
         if iss.get("margin_desc") or iss.get("threshold_desc"):
             print(f"    阈值/余量: {iss.get('margin_desc') or iss.get('threshold_desc')}")
         if fix_hint:
-            print(f"    建议修复: {fix_hint}")
+            print(f"    候选修复: {fix_hint}")
         if iss.get("ack_note"):
             print(f"    确认备注: {iss['ack_note']}")
     return exit_code

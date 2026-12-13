@@ -564,7 +564,7 @@ class StructuralCausalModel:
             _try_candidate(opt.label, opt.patch, opt.rationale)
 
         # Stage 2: Automatic bounded counterfactual search over upstream repair_space levers
-        if len(fixes) < max_fixes and self.spec.repair_space:
+        if sum(f["all_gates_passed"] for f in fixes) < max_fixes and self.spec.repair_space:
             ancestors = self.compute_ancestors(gate_id) | {gate_id}
             base_vals = self.evaluate(current_do)["values"]
             relevant_ranges = [
@@ -602,7 +602,8 @@ class StructuralCausalModel:
                         synth_candidates.append((rank, patch))
 
             # 2-lever joint interventions (for compensating side-effects!)
-            if len(synth_candidates) < max_fixes and len(relevant_ranges) >= 2:
+            safe_count = sum(rank[0] == 0 for rank, _ in synth_candidates)
+            if safe_count < max_fixes and len(relevant_ranges) >= 2:
                 for i in range(len(relevant_ranges)):
                     if eval_count >= max_search_evals:
                         break
@@ -632,8 +633,9 @@ class StructuralCausalModel:
                                 synth_candidates.append((rank, patch))
 
             synth_candidates.sort(key=lambda item: item[0])
-            for _rank, patch in synth_candidates:
-                if len(fixes) >= max_fixes:
+            for rank, patch in synth_candidates:
+                # Once a partial option appears, no later synthesized option can be globally safe.
+                if len(fixes) >= max_fixes and (rank[0] != 0 or sum(f["all_gates_passed"] for f in fixes) >= max_fixes):
                     break
                 parts = [
                     f"{self.nodes[k].title} → {self.spec.format_display(v, self.nodes[k].unit)}"
@@ -649,6 +651,8 @@ class StructuralCausalModel:
                 )
                 _try_candidate(label, patch, rationale)
 
+        # Preserve declared preference among equally safe options, then truncate.
+        fixes.sort(key=lambda f: (not f["all_gates_passed"], len(f["remaining_failed_gates"])))
         return fixes[:max_fixes]
 
     def solve_feasible_interventions(

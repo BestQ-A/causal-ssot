@@ -22,6 +22,9 @@ def _compact_issue(iss: dict[str, Any]) -> dict[str, Any]:
             entry["rationale"] = fx["rationale"]
         if "after_all_gates_passed" in fx:
             entry["after_all_gates_passed"] = fx["after_all_gates_passed"]
+        for key in ("all_gates_passed", "remaining_failed_gates"):
+            if key in fx:
+                entry[key] = fx[key]
         if "after_value" in fx:
             entry["after_value"] = fx["after_value"]
         fixes.append(entry)

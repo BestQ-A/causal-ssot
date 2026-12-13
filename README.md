@@ -166,6 +166,10 @@ for Python or external evaluators. A path cannot prove sensitivity or causal val
 Confirm behavior with interventions. For a 90 s deadline, changing the fixture to
 85 s should reduce the margin from 27 s to 5 s and fail a 20 s minimum.
 
+Repair candidates that pass every gate take priority over fixes for one gate.
+Inspect `all_gates_passed` and `remaining_failed_gates` on each candidate. A partial
+repair can trade one violation for another, and bounded search may miss solutions.
+
 ## Wrapping an Existing Engine (Read-Only Query Layer)
 
 Projects that already have their own causal engine and fact store can expose it through causal-ssot without re-implementing anything: set `external_evaluator`, `issue_detectors`, `gate_fix_suggester`, and `builtin_gate_issues=False` on the `ModelSpec`, and mark the project `"read_only": {"enabled": true, "note": "<how to write>"}` in `.causal-ssot.json`. `explain` / `sweep` / `simulate` / `status` then work against the live engine, while `commit` / `ack` / `migrate` / `init` are rejected.

@@ -7,11 +7,11 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from causal_ssot.cli import main
-from causal_ssot.mcp_server import tool_causal_simulate
+from causal_ssot.cli import _format_top_fix, main
+from causal_ssot.mcp_server import _compact_issue, tool_causal_simulate
 from causal_ssot.propagator import CausalPropagator
 from causal_ssot.query import explain
-from causal_ssot.spec import DomainSpec, EdgeSpec, FactSpec, GateSpec, ModelSpec, NodeSpec
+from causal_ssot.spec import DomainSpec, EdgeSpec, FactSpec, GateSpec, ModelSpec, NodeSpec, RepairLeverRange, RepairOption
 
 
 def _spec(*, bound=True, expr="deadline - measured"):
@@ -82,6 +82,25 @@ class FactBindingTests(unittest.TestCase):
                 self.assertTrue(sim["allGatesPassed"])
         p = CausalPropagator(_spec(expr="deadline - min(measured, 60)"), root_dir=self.root)
         self.assertEqual(p.simulate({"obs.duration": 85})["bindingWarnings"], [])
+
+    def test_partial_repair_exposes_other_failures_and_does_not_hide_safe_choice(self):
+        spec = _spec()
+        cap = NodeSpec("cap", "Upper bound", "s", "gate", "perf", parents=("deadline",),
+                       expr="deadline", gate=GateSpec("<=", 110, "Cap", "Test cap",
+                                                     source_ref="fixture", source_kind="spec_doc"))
+        spec = replace(spec, nodes=(*spec.nodes, cap), edges=(*spec.edges, EdgeSpec("deadline", "cap")),
+                       gate_repairs={"margin": (RepairOption("Raise deadline", {"deadline": 120}),)})
+        p = CausalPropagator(spec, root_dir=self.root)
+        issue = p.simulate({"obs.duration": 85})["newlyOpenedIssues"][0]
+        fix = _compact_issue(issue)["counterfactual_fixes"][0]
+        self.assertFalse(fix["all_gates_passed"])
+        self.assertEqual(fix["remaining_failed_gates"], ["cap"])
+        self.assertIn("cap", _format_top_fix(issue))
+        safer = replace(spec, repair_space=(RepairLeverRange("deadline", (105,)),))
+        model = CausalPropagator(safer, root_dir=self.root).model
+        best = model.suggest_fixes_for_gate({"measured": 85}, "margin", max_fixes=1)
+        self.assertEqual(best[0]["patch"], {"deadline": 105})
+        self.assertTrue(best[0]["all_gates_passed"])
 
     def test_reject_competing_or_endogenous_binding(self):
         spec = _spec()
