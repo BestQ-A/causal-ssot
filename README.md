@@ -17,7 +17,7 @@ agy plugin install https://github.com/BestQ-A/causal-ssot
 ```
 
 This enables:
-- **MCP Server (`causal-ssot-mcp`)**: `causal_status`, `causal_simulate`, `causal_commit`, `causal_issues`, `causal_ack`, `causal_explain`, `causal_sweep`
+- **MCP Server (`causal-ssot-mcp`)**: `causal_status`, `causal_simulate`, `causal_commit`, `causal_issues`, `causal_ack`, `causal_explain`, `causal_sweep`, `causal_feasibility`
 - **SessionStart Hook**: Silently returns `{}` on unrelated projects; injects compact open `critical`/`high` issue, stale-doc, and unconfirmed `model_assumption` alerts when `.causal-ssot.json` is present
 - **Skill (`causal-ssot`)**: Enforces simulate-before-commit, collateral-violation escalation with counterfactual fixes, human-guarded doc protection, provenance/lexicon/build-lock guardrails, and built-in `build` / `migrate` / `verify-ui` commands
 
@@ -84,6 +84,7 @@ Global flags can appear before or after any subcommand: `--project PATH`, `--mod
 | `build` | Run topological build steps declared in `.causal-ssot.json`, scan outputs against the single glossary, and write `build_manifest.json` + `build_info.js` |
 | `build-html` | Generate standalone zero-CDN dual-mode (`file://` + HTTP) interactive HTML workbench (`--output PATH`) with embedded staleness metadata |
 | `explain <query>` | Question-driven causal dossier for a node/fact/rule (id or keyword): inputs, upstream levers ranked by sensitivity, downstream gates, provenance, related issues, equation `file:line`; `--factor` flags unmodeled factors |
+| `feasibility` | Read-only finite gate search with witnesses, conflict sets and explicit budget coverage |
 | `sweep <lever>` | Tolerance boundary scan: where each gate flips, safe interval, and compensations for `--value` probes |
 | `migrate` | Losslessly migrate an existing SQLite DB when `ModelSpec` adds/removes nodes, gates, facts, or slots (`--dry-run`, `--prune-removed`, `--build-html`) |
 | `verify-ui` | Headless Playwright dual-viewport (`1440x900` & `390x844`) verifier with `--no-proxy-server`, zero-overflow/console checks, single-glossary prose check, and gate/text assertions |
@@ -94,7 +95,7 @@ Global flags can appear before or after any subcommand: `--project PATH`, `--mod
 
 ## MCP Tools (`causal-ssot-mcp`)
 
-Pure-stdlib JSON-RPC 2.0 stdio server supporting both `Content-Length` and newline-delimited framing, exposing **7 lean tools**:
+Pure-stdlib JSON-RPC 2.0 stdio server supporting both `Content-Length` and newline-delimited framing, exposing **8 lean tools**:
 
 1. `causal_status` — compact snapshot (`rev`, summary, gates, verdicts, top 8 active issues, stale slots)
 2. `causal_simulate` — strict zero-disk-write dry-run (always call before `causal_commit`)
@@ -103,6 +104,36 @@ Pure-stdlib JSON-RPC 2.0 stdio server supporting both `Content-Length` and newli
 5. `causal_ack` — acknowledge issue and clear stale `human_guarded` doc slots
 6. `causal_explain` — return exactly the causal context a question needs (call instead of reading model source code)
 7. `causal_sweep` — answer "will value V still pass / how far can X be relaxed"
+8. `causal_feasibility` — find a witness or determine whether the declared finite domain is exhausted
+
+## Finite feasibility and conflicting gates
+
+Use `sweep` for exploratory sampling. To check a finite domain exhaustively, use
+`feasibility`. For example, in the duration fixture in `tests/test_feasibility.py`:
+
+```bash
+causal-ssot feasibility --integers deadline 45 999 --set obs.time=85 --json
+causal-ssot feasibility --set obs.time=85 --max-evals 5 --json
+```
+
+The first query checks every integer from 45 through 999, independently of slider
+step. It holds all other inputs fixed. The second uses the Cartesian product of
+the configured `repair_space` lists, excluding inputs fixed by fact ID. Defaults
+come from the current SQLite revision or the in-memory baseline. The MCP equivalent
+takes `integers={"lever":"deadline","lower":45,"upper":999}` and `fixed={"obs.time":85}`.
+
+- `feasible` includes a concrete passing intervention. It need not be optimal.
+- `unknown` means the budget expired before a witness or exhaustive result.
+- `infeasible_in_domain` requires complete enumeration. It includes an irreducible
+  conflict. Each `witnessWithoutGate` satisfies the other gates **in that conflict**.
+  The conflict need not be unique or minimum in size.
+
+Always cite the domain, held inputs and coverage. Complete integer scans include
+all disjoint passing intervals with inclusive endpoints. A selected grid says
+nothing about values outside it. Results concern numerical gates under deterministic
+model equations, excluding issue detectors and document review. External evaluators
+and unresolved input bindings are rejected. The CLI returns zero for successful
+queries including unknown outcomes. Automation should inspect the JSON status.
 
 ## Anti-Data-Drift Mechanisms
 

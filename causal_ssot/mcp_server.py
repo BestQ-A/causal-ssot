@@ -312,6 +312,27 @@ def tool_causal_sweep(
     return res
 
 
+def tool_causal_feasibility(
+    *,
+    project_dir: str | None = None,
+    model: str | None = None,
+    fixed: dict[str, Any] | None = None,
+    integers: dict[str, Any] | None = None,
+    max_evals: int = 2000,
+) -> dict[str, Any]:
+    from causal_ssot.feasibility import feasibility
+
+    domain = None
+    if integers is not None:
+        if not isinstance(integers, dict) or set(integers) != {"lever", "lower", "upper"}:
+            raise ValueError("integers requires lever, lower, upper")
+        domain = (integers["lever"], integers["lower"], integers["upper"])
+    if fixed is not None and not isinstance(fixed, dict):
+        raise ValueError("fixed must be a fact patch object")
+    _, prop = load_propagator(project_dir, model_override=model)
+    return feasibility(prop, fixed=fixed, integers=domain, max_evals=max_evals)
+
+
 TOOL_SPECS: list[dict[str, Any]] = [
     {
         "name": "causal_status",
@@ -432,6 +453,28 @@ TOOL_SPECS: list[dict[str, Any]] = [
             "required": ["lever"],
         },
     },
+    {
+        "name": "causal_feasibility",
+        "description": "Read-only finite gate search. Report feasible, unknown on budget exhaustion, or infeasible_in_domain with an irreducible gate conflict. Never extrapolate outside the returned domain.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_dir": {"type": "string"},
+                "model": {"type": "string"},
+                "fixed": {"type": "object", "description": "Temporary fact ID overrides held fixed for the search."},
+                "integers": {
+                    "type": "object",
+                    "description": "Replace repair_space with one inclusive integer range.",
+                    "properties": {
+                        "lever": {"type": "string"}, "lower": {"type": "integer"}, "upper": {"type": "integer"}
+                    },
+                    "required": ["lever", "lower", "upper"],
+                    "additionalProperties": False,
+                },
+                "max_evals": {"type": "integer", "minimum": 1, "default": 2000},
+            },
+        },
+    },
 ]
 
 _TOOL_DISPATCH: dict[str, Callable[..., dict[str, Any]]] = {
@@ -442,6 +485,7 @@ _TOOL_DISPATCH: dict[str, Callable[..., dict[str, Any]]] = {
     "causal_ack": tool_causal_ack,
     "causal_explain": tool_causal_explain,
     "causal_sweep": tool_causal_sweep,
+    "causal_feasibility": tool_causal_feasibility,
 }
 
 

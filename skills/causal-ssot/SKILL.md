@@ -11,7 +11,7 @@ description: >-
 
 当项目存在 `.causal-ssot.json`，或任务涉及**至少 2 个互相牵制的工程/业务维度**（例如：精度 vs 吞吐、延迟 vs 成本、安全余量 vs 进度、光学指标 vs 机械公差）时，使用 `causal-ssot-mcp`（或 `causal-ssot` CLI）管理单一事实源与级联推演。
 
-## 7 个核心 MCP 工具
+## 8 个核心 MCP 工具
 
 | 工具 | 作用 | 调用时机 |
 | :--- | :--- | :--- |
@@ -21,9 +21,12 @@ description: >-
 | `causal_issues` | 按严重度 / 类型 / 状态查询活跃问题及其因果链、余量、反事实修复项 | 排查高优隐患或生成排期清单 |
 | `causal_ack` | 为问题记录审计备注；若问题为 `stale_conclusion::*`，自动清除对应人工槽位的过期标记 | 仅在人工审阅并确认变更后调用 |
 | `causal_explain` | 按问题取因果档案：定义、当前值与裕量、直接输入、按影响排序的上游参数、下游门禁、关联规则/问题/文档、方程 `文件:行号`；`factors` 参数核对用户提到的因素是否真的在上游 | 用户问「X 怎么算 / 受什么影响 / 为什么是绿的」 |
+| `causal_feasibility` | 只读穷举有限参数组合或单个整数区间 | 判断是否存在满足全部数值门禁的方案，定位冲突 |
 | `causal_sweep` | 扫描一个输入参数：哪个门禁在什么值翻红、安全区间、探测值的补偿方案 | 用户问「放宽到 V 还行吗 / 最多能放宽到多少」 |
 
 *(若当前环境未挂载 MCP，可直接用 CLI：`causal-ssot status` / `simulate --set k=v` / `commit --set k=v --reason "..."` / `issues` / `ack <id> --note "..."` / `build` / `check --build-only` / `check --strict` / `migrate` / `verify-ui` / `build-html`。)*
+
+用 `causal-ssot feasibility --json` 或 `causal_feasibility` 时报告模型版本、固定假设和搜索覆盖率。只有 `infeasible_in_domain` 能判定限定范围内无解。`unknown` 表示预算不足，`feasible` 只提供可行示例。不要将冲突组中移除一项约束的示例当作真实修复。
 
 ## 7 条不可违反的硬规则
 
